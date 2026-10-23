@@ -178,7 +178,8 @@ describe("review", () => {
     const vault = tempDir();
     const t = setup({}, { card: noGate, config: { notes: { vault } } });
     await t.run();
-    expect(approve(t.ctx, "7")).toMatch(/^Card 0007 is done\. Published to /);
+    expect(approve(t.ctx, "7")).toMatch(/^Card 0007 is done\. Published 2 notes to .+\/Tequio\.$/);
+    expect(read(t.runDir, "PROGRESS.md")).toContain(`Published to ${join(vault, "Tequio")}`);
     expect(t.fm().status).toBe("done");
     expect(existsSync(join(vault, "Tequio", "0007 Compare vector databases for Distill.md"))).toBe(true);
     expect(read(t.runDir, "PROGRESS.md")).toContain("run · done");

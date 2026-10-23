@@ -1,0 +1,156 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { BoardResponse, CardView } from "../../src/shared/api-types";
+import { api, ApiError, subscribeBoard, type ConnectionState } from "./api";
+import type { Notify } from "./components/ActionPanel";
+import { Board } from "./components/Board";
+import { Drawer } from "./components/Drawer";
+import { NewCardDialog } from "./components/NewCardDialog";
+
+interface Toast {
+  id: number;
+  text: string;
+  tone: "ok" | "error";
+}
+
+const CARD_HASH = /^#\/card\/(\d+)$/;
+
+function idFromHash(): string | null {
+  return CARD_HASH.exec(window.location.hash)?.[1] ?? null;
+}
+
+export function App() {
+  const [board, setBoard] = useState<BoardResponse | null>(null);
+  const [cards, setCards] = useState<Map<string, CardView>>(new Map());
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [connection, setConnection] = useState<ConnectionState>("connecting");
+  const [selected, setSelected] = useState<string | null>(idFromHash());
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [creating, setCreating] = useState(false);
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
+  const refreshTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  // One drawer refresh per burst of file events (a stage writes several files at once).
+  const refreshSoon = useCallback(() => {
+    clearTimeout(refreshTimer.current);
+    refreshTimer.current = setTimeout(() => setRefreshKey((k) => k + 1), 150);
+  }, []);
+
+  const notify: Notify = useCallback((text, tone = "ok") => {
+    const id = Date.now() + Math.random();
+    setToasts((t) => [...t.slice(-3), { id, text, tone }]);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), tone === "error" ? 8000 : 4000);
+  }, []);
+
+  const load = useCallback(() => {
+    api.board().then(
+      (b) => {
+        setBoard(b);
+        setCards(new Map(b.cards.map((c) => [c.id, c])));
+        setLoadError(null);
+      },
+      (err: Error) => setLoadError(err instanceof ApiError ? err.message : `Can't reach the board: ${err.message}`),
+    );
+  }, []);
+
+  useEffect(() => {
+    load();
+    return subscribeBoard(
+      (e) => {
+        if (e.type === "card") {
+          setCards((prev) => {
+            const next = new Map(prev);
+            if (e.card) next.set(e.id, e.card);
+            else next.delete(e.id);
+            return next;
+          });
+        }
+        if (e.id === selectedRef.current) refreshSoon();
+      },
+      (state) => {
+        setConnection((prev) => {
+          // Coming back after a drop: reload in case events were missed.
+          if (state === "live" && prev !== "live") load();
+          return state;
+        });
+      },
+    );
+  }, [load, refreshSoon]);
+
+  useEffect(() => {
+    const onHash = () => setSelected(idFromHash());
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+
+  const open = useCallback((id: string | null) => {
+    setSelected(id);
+    const hash = id ? `#/card/${id}` : "";
+    if (window.location.hash !== hash) history.replaceState(null, "", hash || window.location.pathname);
+  }, []);
+
+  const onMove = useCallback(
+    (id: string, to: "ready" | "backlog") => {
+      // Optimistic: show the move now, put it back if the server refuses.
+      const before = cards.get(id);
+      if (before) setCards((prev) => new Map(prev).set(id, { ...before, status: to }));
+      api.move(id, to).then(
+        (r) => notify(r.message, "ok"),
+        (err: Error) => {
+          if (before) setCards((prev) => new Map(prev).set(id, before));
+          notify(err.message, "error");
+        },
+      );
+    },
+    [cards, notify],
+  );
+
+  const list = useMemo(() => [...cards.values()], [cards]);
+  const attention = list.filter((c) => c.needsYou).length;
+
+  useEffect(() => {
+    document.title = attention ? `(${attention}) Tequio` : "Tequio";
+  }, [attention]);
+
+  return (
+    <div className={`app${selected ? " app--drawer" : ""}`}>
+      <header className="topbar">
+        <h1>Tequio</h1>
+        <span className="topbar__root" title={board?.root}>
+          {board?.root.split("/").slice(-2).join("/")}
+        </span>
+        <span className={`conn conn--${connection}`} role="status">
+          {connection === "live" ? "Live" : connection === "connecting" ? "Connecting…" : "Offline"}
+        </span>
+        {attention > 0 && <span className="badge badge--attention">{attention} need you</span>}
+        <span className="spacer" />
+        <button type="button" className="btn btn--primary" onClick={() => setCreating(true)} disabled={!board}>
+          New card
+        </button>
+      </header>
+      {loadError && <div className="notice notice--error banner">{loadError}</div>}
+      <div className="workspace">
+        <Board cards={list} selectedId={selected} onOpen={open} onMove={onMove} />
+        {selected && (
+          <Drawer id={selected} refreshKey={refreshKey} defaultGatePlan={board?.defaultGatePlan ?? true} onClose={() => open(null)} notify={notify} />
+        )}
+      </div>
+      <NewCardDialog
+        open={creating}
+        onClose={() => setCreating(false)}
+        onCreated={(id) => {
+          setCreating(false);
+          open(id);
+        }}
+        notify={notify}
+      />
+      <div className="toasts" aria-live="polite">
+        {toasts.map((t) => (
+          <div key={t.id} className={`toast toast--${t.tone}`} role={t.tone === "error" ? "alert" : "status"}>
+            {t.text}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}

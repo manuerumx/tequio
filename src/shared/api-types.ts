@@ -1,0 +1,74 @@
+/** Types shared by the server API and the web board. Plain data only. */
+
+import type { LogLine } from "./describe.js";
+
+export type { LogLine };
+
+export const STATUS_ORDER = ["backlog", "ready", "in_progress", "waiting", "review", "done", "failed"] as const;
+export type CardStatus = (typeof STATUS_ORDER)[number];
+export type Stage = "research" | "plan" | "implement" | "verify";
+export type WaitingFor = "plan_approval" | "answer" | "budget" | "verify";
+
+export interface CardView {
+  id: string;
+  title: string;
+  type: "research" | "code" | "browse" | "mixed";
+  status: CardStatus;
+  stage: Stage | null;
+  waitingFor: WaitingFor | null;
+  question: string | null;
+  error: string | null;
+  costUsd: number;
+  turns: number;
+  budget: { maxTurns: number; maxUsd: number };
+  /** The card's own setting: null means it follows config. */
+  gatePlan: boolean | null;
+  /** What applies: the card's setting, or config's when null. */
+  gatePlanEffective: boolean;
+  /** A live process is running this card now. */
+  running: boolean;
+  /** Waiting or Review: the card is waiting on the person. */
+  needsYou: boolean;
+  /** CLI equivalent of what the card needs next. */
+  hint: string | null;
+  updatedAt: string;
+}
+
+export interface RunFile {
+  name: string;
+  /** Output files in pipeline order first, then earlier attempts and partials. */
+  kind: "output" | "progress" | "attempt" | "partial";
+  size: number;
+  updatedAt: string;
+}
+
+export interface CardDetail extends CardView {
+  body: string;
+  bodyHash: string;
+  path: string;
+  files: RunFile[];
+  logs: Stage[];
+  attempts: { implement: number; verifyRetries: number; maxVerifyRetries: number };
+}
+
+export interface BoardResponse {
+  root: string;
+  cards: CardView[];
+  vault: string | null;
+  defaultGatePlan: boolean;
+}
+
+export type BoardEvent =
+  | { type: "card"; id: string; card: CardView | null }
+  | { type: "run"; id: string; file: string };
+
+export type ActionName = "approve" | "revise" | "answer" | "send-back" | "retry" | "cancel" | "reset";
+
+export interface ActionResponse {
+  message: string;
+  card: CardView;
+}
+
+export interface ApiError {
+  error: string;
+}

@@ -2,7 +2,7 @@
 
 A local kanban board whose cards are worked on by Claude Agent SDK sessions. See `Tequio — PRD v1.md` for the full spec.
 
-**Status: Milestone 2, gates and recovery.** Research cards run Research → Plan → Implement → Verify from the CLI or a long-running dispatcher. They pause at the plan gate, for agent questions, at budget stops, after a failing Verify, and at Review. They survive restarts and crashes, and finished research is published to an Obsidian vault. All state lives in `.board/`. The web board, code cards, browser cards and OpenCode come in later milestones.
+**Status: Milestone 3, web board.** Research cards run Research → Plan → Implement → Verify, driven from a local web board, the CLI, or a headless dispatcher. They pause at the plan gate, for agent questions, at budget stops, after a failing Verify, and at Review. They survive restarts and crashes, and finished research is published to an Obsidian vault. All state lives in `.board/`. Code cards, browser cards and OpenCode come in later milestones.
 
 ## Setup
 
@@ -10,8 +10,10 @@ Requires Node 20.19+.
 
 ```bash
 npm install
+npm run build          # compiles the CLI and the web board (dist/)
 cp .env.example .env   # then set TEQUIO_ANTHROPIC_API_KEY
 npm run tequio -- init --vault ~/path/to/ObsidianVault   # or run init interactively; the vault is optional
+npm run tequio -- serve                                   # prints the link to open
 ```
 
 Tequio reads only `TEQUIO_ANTHROPIC_API_KEY` and ignores any `ANTHROPIC_API_KEY` in your shell. Each agent session starts with a clean environment:
@@ -21,6 +23,28 @@ Tequio reads only `TEQUIO_ANTHROPIC_API_KEY` and ignores any `ANTHROPIC_API_KEY`
 
 A stage refuses to run if its session reports any other auth source. Session transcripts stay under `.board/.claude/`, so stopped stages can be resumed.
 
+## The board
+
+`tequio serve` runs the board and the dispatcher in one process on `http://127.0.0.1:4310` (`--port` to change). Open the link it prints; it contains a token that signs your browser in.
+
+- **Seven columns,** one per status. Drag a card between Backlog and Ready; nothing else can be dragged.
+- **Tiles** show the card's type, stage, spend against its budget, a dot while it runs, and a badge when it needs you. The tab title counts cards that need you.
+- **The drawer** (click a card) has an action panel for the card's state:
+  - approve or revise a plan
+  - answer a question
+  - raise a budget
+  - approve at Review or send back
+  - cancel a run
+  - retry or reset a failed card
+
+  Its tabs show the editable body, the rendered stage outputs (with earlier attempts), PROGRESS.md, and a live tail of each stage's log. Settings hold the plan-gate toggle and the budget.
+- **Live updates** come over Server-Sent Events, so an edit to a card in your editor shows within a second. A 5-second rescan covers file events the OS drops.
+- **Cancel** stops the running stage and moves the card to Failed with "Cancelled by you". Retry continues the same session. `tequio cancel <id>` does the same from a terminal.
+
+**Security.** The server listens only on 127.0.0.1 and refuses other `Host` names, which blocks DNS rebinding. Every request needs the token cookie. The cookie is `HttpOnly` and `SameSite=Strict`, set from the printed link, and the token lives in `.board/.server-token` (mode 0600) so it survives restarts. Writes must be same-origin JSON with an `X-Tequio` header. A strict CSP allows only same-origin scripts. Agent output is untrusted: Markdown is sanitized with DOMPurify, remote images are dropped, and links open without a referrer. If sanitizing doesn't work in a browser, the board shows Markdown as plain text instead.
+
+**Trying it for free:** `TEQUIO_FAKE_DELAY_MS=4000 npm run tequio -- serve --executor fake` runs every stage on the fake executor, slowed down so you can watch it work. `npm run dev:web` rebuilds the board on change; reload the page to see it.
+
 ## Commands
 
 ```text
@@ -28,7 +52,8 @@ tequio init [--vault <path>]       create .board/ with config.yaml; set the note
 tequio new "<title>" [--ready]     create a card (edit its body afterwards)
 tequio ready <id>                  backlog → ready
 tequio run <id>                    run a ready card, or continue an in-progress one, until it stops
-tequio dispatch                    watch the board and run cards as they become runnable
+tequio serve [--port N]            web board + dispatcher on 127.0.0.1 (default 4310)
+tequio dispatch                    watch the board and run cards as they become runnable (no web board)
 tequio show <id>                   state, spend, run files, recent progress, and the next command
 
 tequio approve <id>                plan gate → implement · failed verify → review · review → done (+ publish)
@@ -37,6 +62,7 @@ tequio answer <id> "<text>"        answer the agent's question (resumes the same
 tequio send-back <id> "<changes>"  review or failed verify → implement, with your comment
 tequio budget <id> [--turns N] [--usd N]   change the budget; resumes a budget stop
 tequio retry <id>                  failed → rerun the stage it stopped at
+tequio cancel <id>                 stop an in-progress card → failed (retry continues it)
 tequio reset <id>                  archive runs/<id> and put the card back in ready
 ```
 
@@ -76,3 +102,7 @@ npm run typecheck
 ```
 
 Tests use `FakeExecutor` and scripted SDK streams; they never call the API. `test/setup.ts` removes the key from the environment and replaces the SDK's `query()` with one that throws.
+
+- Server tests drive the Hono app through `app.request()`, with no network.
+- Web component tests (`web/test/`) run in jsdom.
+- jsdom, not happy-dom: DOMPurify claims support under happy-dom but lets scripts through there.

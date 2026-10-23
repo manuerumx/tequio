@@ -1,4 +1,4 @@
-import { closeSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { TequioError } from "./types.js";
 
@@ -21,6 +21,13 @@ export function processAlive(pid: number): boolean {
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === "EPERM";
   }
+}
+
+/** Whether a lock file is held by a live process (this one included). */
+export function lockHeld(lockPath: string): boolean {
+  if (!existsSync(lockPath)) return false;
+  const pid = Number.parseInt(readFileSync(lockPath, "utf8"), 10);
+  return Number.isInteger(pid) && processAlive(pid);
 }
 
 /**

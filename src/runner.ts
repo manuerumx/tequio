@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Board } from "./board.js";
 import { effectiveBudget, readCard, stageConfigFor, updateCard, type Card, type CardFrontmatter } from "./card.js";
@@ -39,6 +39,8 @@ export interface RunnerDeps {
   /** Called when a stage starts and ends, for progress lines. */
   onStage?: (info: StageStart | StageReport) => void;
   now?: () => Date;
+  /** How often a running stage checks for a cancel request (default 1 s). */
+  cancelPollMs?: number;
 }
 
 export interface RunSummary {
@@ -53,6 +55,15 @@ export interface RunSummary {
 }
 
 const roundUsd = (n: number) => Math.round(n * 1e6) / 1e6;
+
+/** A file asking the process running a card to cancel it (written by `tequio cancel` and the board). */
+export function cancelRequestPath(runDir: string): string {
+  return join(runDir, "cancel.request");
+}
+
+/** Abort reason for a cancel; any other reason (Ctrl-C, SIGTERM, dispatcher stop) pauses. */
+export const CANCEL = "cancel";
+const CANCEL_POLL_MS = 1000;
 
 /** The step that continues a card whose run stopped without finishing a stage (crash, kill, power loss). */
 export function recoveryStep(state: RunState, fm: CardFrontmatter): Step {
@@ -115,9 +126,19 @@ export async function runCard(deps: RunnerDeps, id: string, opts: { signal?: Abo
     updateCard(cardPath, { status: "waiting", waiting_for: reason, question });
   const fail = (error: string) => updateCard(cardPath, { status: "failed", waiting_for: null, error });
 
+  const cancelFile = cancelRequestPath(runDir);
+  const cancelled = (step: Step) => {
+    rmSync(cancelFile, { force: true });
+    state = { ...state, next: null, current: null, pending: { kind: "failed", step } };
+    save();
+    progress({ stage: step.stage, attempt: step.attempt, outcome: "cancelled", summary: "Cancelled by you. Retry continues this stage." });
+    fail("Cancelled by you.");
+  };
+
   async function runStep(step: Step): Promise<void> {
     const { stage, attempt } = step;
     const def = STAGE_DEFINITIONS[stage];
+    if (existsSync(cancelFile)) return cancelled(step);
     let card: Card = readCard(cardPath);
     const budget = effectiveBudget(config, card.fm);
     const remaining = { turns: budget.max_turns - card.fm.turns, usd: roundUsd(budget.max_usd - card.fm.cost_usd) };
@@ -159,6 +180,15 @@ export async function runCard(deps: RunnerDeps, id: string, opts: { signal?: Abo
     });
     deps.onStage?.({ phase: "start", stage, attempt, model: stageConfig.model, resumed: !!resume });
 
+    // One controller per stage: a pause (the run's signal) or a cancel request aborts it.
+    const stageController = new AbortController();
+    const onPause = () => stageController.abort(signal.reason ?? "pause");
+    if (signal.aborted) onPause();
+    signal.addEventListener("abort", onPause, { once: true });
+    const poll = setInterval(() => {
+      if (existsSync(cancelFile)) stageController.abort(CANCEL);
+    }, deps.cancelPollMs ?? CANCEL_POLL_MS);
+
     let result: StageResult;
     try {
       result = await executor.runStage({
@@ -181,7 +211,7 @@ export async function runCard(deps: RunnerDeps, id: string, opts: { signal?: Abo
         resume: resume && { ...resume, priorCostUsd: state.sessions[resume.sessionId]?.costUsd ?? 0 },
         outputSchema: toJsonSchema(def.schema),
         limits: { maxTurns: remaining.turns, maxUsd: remaining.usd },
-        signal,
+        signal: stageController.signal,
         onEvent: (event) => {
           log.write({ attempt, msg: event });
           deps.onEvent?.(stage, event);
@@ -193,6 +223,9 @@ export async function runCard(deps: RunnerDeps, id: string, opts: { signal?: Abo
       });
     } catch (err) {
       result = { outcome: "error", turns: 0, costUsd: 0, costReported: false, errors: [(err as Error).message] };
+    } finally {
+      clearInterval(poll);
+      signal.removeEventListener("abort", onPause);
     }
 
     log.write({
@@ -239,6 +272,10 @@ export async function runCard(deps: RunnerDeps, id: string, opts: { signal?: Abo
       save();
       report("resume_failed");
       return;
+    }
+    if (result.outcome === "cancelled" && stageController.signal.reason === CANCEL) {
+      report("cancelled");
+      return cancelled(continueStep(resumeMessages.interrupted(stage)));
     }
     if (result.outcome === "cancelled") {
       state = { ...state, current: null, next: continueStep(resumeMessages.interrupted(stage)) };
@@ -376,6 +413,8 @@ export async function runCard(deps: RunnerDeps, id: string, opts: { signal?: Abo
     }
     throw err;
   } finally {
+    // A cancel that arrives after the card already stopped (a gate, Review) has nothing left to cancel.
+    rmSync(cancelFile, { force: true });
     release();
   }
 }

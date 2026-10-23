@@ -1,19 +1,11 @@
-import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { watch, type FSWatcher } from "chokidar";
 import { resumeIfBudgetRaised } from "./actions.js";
 import { readCard } from "./card.js";
-import { acquireLock, processAlive } from "./fsutil.js";
+import { acquireLock, lockHeld } from "./fsutil.js";
 import { runCard, type RunnerDeps, type RunSummary } from "./runner.js";
 
 export type WorkReason = "continue" | "ready";
-
-/** Whether a lock file is held by a live process. */
-export function lockHeld(lockPath: string): boolean {
-  if (!existsSync(lockPath)) return false;
-  const pid = Number.parseInt(readFileSync(lockPath, "utf8"), 10);
-  return Number.isInteger(pid) && processAlive(pid);
-}
 
 /**
  * Cards that can run now, in order: In-progress cards with no live run

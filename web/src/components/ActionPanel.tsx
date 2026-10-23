@@ -1,0 +1,132 @@
+import { useState } from "react";
+import type { ActionName, CardView } from "../../../src/shared/api-types";
+import { api } from "../api";
+import { ConfirmButton, Markdown, Notice, TextAction } from "./bits";
+import { BudgetEditor } from "./Settings";
+
+export type Notify = (message: string, tone?: "ok" | "error") => void;
+
+/** What the card needs from you right now, with the matching buttons. */
+export function ActionPanel({ card, notify }: { card: CardView; notify: Notify }) {
+  const [busy, setBusy] = useState(false);
+  const run = async (fn: () => Promise<{ message: string }>): Promise<boolean> => {
+    setBusy(true);
+    try {
+      notify((await fn()).message, "ok");
+      return true;
+    } catch (err) {
+      notify((err as Error).message, "error");
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+  const act = (action: ActionName, text?: string) => run(() => api.action(card.id, action, text));
+
+  if (card.status === "waiting" && card.waitingFor === "plan_approval") {
+    return (
+      <div className="panel" data-testid="panel-plan">
+        <Notice tone="attention">The plan is ready for your approval. Read it under Outputs → plan.md.</Notice>
+        <div className="panel__row">
+          <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void act("approve")}>
+            Approve plan
+          </button>
+        </div>
+        <TextAction label="Or ask for changes" placeholder="What should the plan do differently?" button="Revise plan" busy={busy} onSubmit={(t) => act("revise", t)} />
+      </div>
+    );
+  }
+  if (card.status === "waiting" && card.waitingFor === "answer") {
+    return (
+      <div className="panel" data-testid="panel-answer">
+        <Notice tone="attention">
+          <strong>The agent asks:</strong>
+          <Markdown text={card.question ?? ""} />
+        </Notice>
+        <TextAction label="Your answer" placeholder="Type your answer" button="Send answer" primary busy={busy} onSubmit={(t) => act("answer", t)} />
+      </div>
+    );
+  }
+  if (card.status === "waiting" && card.waitingFor === "budget") {
+    return (
+      <div className="panel" data-testid="panel-budget">
+        <Notice tone="attention">{card.question}</Notice>
+        <BudgetEditor card={card} notify={notify} submitLabel="Raise budget and resume" />
+      </div>
+    );
+  }
+  if (card.status === "waiting" && card.waitingFor === "verify") {
+    return (
+      <div className="panel" data-testid="panel-verify">
+        <Notice tone="attention">{card.question} The findings are under Outputs → verify.md.</Notice>
+        <TextAction label="Send it back to Implement" placeholder="What should change?" button="Send back" primary busy={busy} onSubmit={(t) => act("send-back", t)} />
+        <div className="panel__row">
+          <button type="button" className="btn" disabled={busy} onClick={() => void act("approve")}>
+            Accept as is → Review
+          </button>
+        </div>
+      </div>
+    );
+  }
+  if (card.status === "waiting") {
+    return (
+      <div className="panel">
+        <Notice tone="attention">{card.question ?? "This card is waiting."} It stopped before Milestone 2 and can't be resumed; reset it to start over.</Notice>
+      </div>
+    );
+  }
+  if (card.status === "review") {
+    return (
+      <div className="panel" data-testid="panel-review">
+        <Notice tone="attention">Verify passed. Read result.md under Outputs, then approve it or send it back.</Notice>
+        <div className="panel__row">
+          <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void act("approve")}>
+            Approve → Done
+          </button>
+        </div>
+        <TextAction label="Or send it back to Implement" placeholder="What should change?" button="Send back" busy={busy} onSubmit={(t) => act("send-back", t)} />
+      </div>
+    );
+  }
+  if (card.status === "in_progress") {
+    return (
+      <div className="panel" data-testid="panel-running">
+        <Notice tone="info">{card.running ? `Running ${card.stage ?? "the first stage"} now.` : "Queued; the dispatcher picks it up next."}</Notice>
+        <div className="panel__row">
+          <ConfirmButton label="Cancel run" confirm="Cancel this run? It moves to Failed; Retry continues it." busy={busy} variant="danger" onConfirm={() => void act("cancel")} />
+        </div>
+      </div>
+    );
+  }
+  if (card.status === "failed") {
+    return (
+      <div className="panel" data-testid="panel-failed">
+        <Notice tone="error">{card.error ?? "This card failed."}</Notice>
+        <div className="panel__row">
+          <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void act("retry")}>
+            Retry {card.stage ?? ""}
+          </button>
+          <ConfirmButton label="Reset" confirm="Archive this run and start over?" busy={busy} variant="danger" onConfirm={() => void act("reset")} />
+        </div>
+      </div>
+    );
+  }
+  if (card.status === "backlog" || card.status === "ready") {
+    const to = card.status === "backlog" ? "ready" : "backlog";
+    return (
+      <div className="panel" data-testid={`panel-${card.status}`}>
+        <Notice tone="info">{card.status === "ready" ? "Queued. The dispatcher starts it when a slot is free." : "In the backlog. Move it to Ready to start it."}</Notice>
+        <div className="panel__row">
+          <button type="button" className={`btn${to === "ready" ? " btn--primary" : ""}`} disabled={busy} onClick={() => void run(() => api.move(card.id, to))}>
+            {to === "ready" ? "Move to Ready" : "Back to Backlog"}
+          </button>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="panel" data-testid="panel-done">
+      <Notice tone="ok">Done.</Notice>
+    </div>
+  );
+}

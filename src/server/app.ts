@@ -1,0 +1,232 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { serveStatic } from "@hono/node-server/serve-static";
+import { Hono, type Context } from "hono";
+import { streamSSE } from "hono/streaming";
+import { z } from "zod";
+import {
+  answer,
+  approve,
+  cancel,
+  move,
+  reset,
+  retry,
+  revise,
+  sendBack,
+  setBudget,
+  setGatePlan,
+  type ActionContext,
+} from "../actions.js";
+import type { Board } from "../board.js";
+import { readCard, writeCardBody } from "../card.js";
+import type { Config } from "../config.js";
+import type { ActionName, BoardEvent, BoardResponse, Stage } from "../shared/api-types.js";
+import { describeLogRecord } from "../shared/describe.js";
+import { TequioError } from "../types.js";
+import { JsonlTail, type BoardWatcher } from "./events.js";
+import { security } from "./security.js";
+import { cardDetail, cardView, readCardSafe, runFileKind } from "./views.js";
+
+export interface AppOptions {
+  board: Board;
+  /** Read per request, so edits to config.yaml apply without a restart. */
+  config: () => Config;
+  token: string;
+  port: () => number;
+  watcher: BoardWatcher;
+  /** Called after any change that may make a card runnable (the dispatcher's schedule). */
+  onChange?: () => void;
+  /** Built web app (dist/web); a hint page is served when it is missing. */
+  webRoot?: string;
+  heartbeatMs?: number;
+}
+
+const CreateSchema = z.object({
+  title: z.string().trim().min(1).max(200),
+  body: z.string().max(200_000).optional(),
+  ready: z.boolean().optional(),
+});
+const BodySchema = z.object({ body: z.string().max(200_000), baseHash: z.string() });
+const MoveSchema = z.object({ to: z.enum(["ready", "backlog"]) });
+const TextSchema = z.object({ text: z.string().trim().max(20_000).optional() });
+const SettingsSchema = z.object({
+  gatePlan: z.boolean().nullable().optional(),
+  budget: z.object({ maxTurns: z.number().int().positive().optional(), maxUsd: z.number().positive().optional() }).optional(),
+});
+const STAGE_RE = /^(research|plan|implement|verify)$/;
+
+async function json<T>(c: Context, schema: z.ZodType<T>): Promise<T> {
+  let raw: unknown;
+  try {
+    raw = await c.req.json();
+  } catch {
+    throw new TequioError("The request body is not valid JSON.");
+  }
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success) throw new TequioError(parsed.error.issues.map((i) => `${i.path.join(".") || "body"}: ${i.message}`).join("; "));
+  return parsed.data;
+}
+
+export function createApp(opts: AppOptions): Hono {
+  const { board, watcher } = opts;
+  const app = new Hono();
+  const ctx = (): ActionContext => ({ board, config: opts.config() });
+  const view = (id: string) => cardView(board, opts.config(), readCard(board.findCardPath(id)));
+  const changed = () => opts.onChange?.();
+
+  app.use("*", security({ token: opts.token, port: opts.port }));
+
+  app.onError((err, c) => {
+    if (err instanceof TequioError) {
+      const status = /^No card /.test(err.message) ? 404 : /already running/.test(err.message) ? 409 : 400;
+      return c.json({ error: err.message }, status);
+    }
+    console.error(err);
+    return c.json({ error: "Internal error; see the server output." }, 500);
+  });
+
+  app.get("/api/board", (c) => {
+    const config = opts.config();
+    const cards = board
+      .cardFiles()
+      .map(({ path }) => readCardSafe(path))
+      .filter((card) => card !== null)
+      .map((card) => cardView(board, config, card));
+    const res: BoardResponse = { root: board.root, cards, vault: config.notes.vault, defaultGatePlan: config.gates.plan };
+    return c.json(res);
+  });
+
+  app.post("/api/cards", async (c) => {
+    const input = await json(c, CreateSchema);
+    const created = board.createCard(input.title, "research", input.ready ? "ready" : "backlog", input.body);
+    changed();
+    return c.json(view(created.id), 201);
+  });
+
+  app.get("/api/cards/:id", (c) => c.json(cardDetail(board, opts.config(), readCard(board.findCardPath(c.req.param("id"))))));
+
+  app.put("/api/cards/:id/body", async (c) => {
+    const input = await json(c, BodySchema);
+    const path = board.findCardPath(c.req.param("id"));
+    const res = writeCardBody(path, input.body, input.baseHash);
+    if (!res.ok) {
+      return c.json({ error: "The card changed since you opened it. Your edit was not saved; reload to see the new version." }, 409);
+    }
+    return c.json(cardDetail(board, opts.config(), res.card));
+  });
+
+  app.post("/api/cards/:id/move", async (c) => {
+    const { to } = await json(c, MoveSchema);
+    const message = move(ctx(), c.req.param("id"), to);
+    changed();
+    return c.json({ message, card: view(c.req.param("id")) });
+  });
+
+  app.post("/api/cards/:id/actions/:action", async (c) => {
+    const id = c.req.param("id");
+    const action = c.req.param("action") as ActionName;
+    const { text } = await json(c, TextSchema);
+    const need = (what: string) => {
+      if (!text) throw new TequioError(`${action} needs ${what}.`);
+      return text;
+    };
+    const handlers: Record<ActionName, () => string> = {
+      approve: () => approve(ctx(), id),
+      revise: () => revise(ctx(), id, need("the changes you want")),
+      answer: () => answer(ctx(), id, need("an answer")),
+      "send-back": () => sendBack(ctx(), id, need("what to change")),
+      retry: () => retry(ctx(), id),
+      cancel: () => cancel(ctx(), id),
+      reset: () => reset(ctx(), id).message,
+    };
+    const handler = handlers[action];
+    if (!handler) return c.json({ error: `Unknown action ${action}.` }, 404);
+    const message = handler();
+    changed();
+    return c.json({ message, card: view(id) });
+  });
+
+  app.patch("/api/cards/:id/settings", async (c) => {
+    const id = c.req.param("id");
+    const input = await json(c, SettingsSchema);
+    const messages: string[] = [];
+    if (input.gatePlan !== undefined) messages.push(setGatePlan(ctx(), id, input.gatePlan));
+    if (input.budget && (input.budget.maxTurns !== undefined || input.budget.maxUsd !== undefined)) {
+      messages.push(setBudget(ctx(), id, { turns: input.budget.maxTurns, usd: input.budget.maxUsd }));
+    }
+    changed();
+    return c.json({ message: messages.join(" ") || "Nothing changed.", card: view(id) });
+  });
+
+  app.get("/api/cards/:id/files/:name", (c) => {
+    const name = c.req.param("name");
+    if (!runFileKind(name)) return c.json({ error: `${name} is not a run file the board can show.` }, 404);
+    const { fm } = readCard(board.findCardPath(c.req.param("id")));
+    const path = join(board.runDir(fm.id), name);
+    if (!existsSync(path)) return c.json({ error: `${name} does not exist yet.` }, 404);
+    return c.text(readFileSync(path, "utf8"), 200, { "content-type": "text/markdown; charset=utf-8" });
+  });
+
+  const heartbeat = opts.heartbeatMs ?? 15_000;
+
+  app.get("/api/events", (c) =>
+    streamSSE(c, async (stream) => {
+      const send = (event: BoardEvent) => void stream.writeSSE({ event: event.type, data: JSON.stringify(event) });
+      const onCard = (id: string) => {
+        const path = board.cardFiles().find((f) => f.id === id)?.path;
+        const card = path ? readCardSafe(path) : null;
+        send({ type: "card", id, card: card ? cardView(board, opts.config(), card) : null });
+      };
+      const onRun = (id: string, file: string) => send({ type: "run", id, file });
+      watcher.on("card", onCard);
+      watcher.on("run", onRun);
+      await stream.writeSSE({ event: "ready", data: "{}" });
+      while (!stream.aborted) {
+        await stream.sleep(heartbeat);
+        if (!stream.aborted) await stream.writeSSE({ event: "ping", data: "{}" });
+      }
+      watcher.off("card", onCard);
+      watcher.off("run", onRun);
+    }),
+  );
+
+  app.get("/api/cards/:id/log", (c) => {
+    const stage = c.req.query("stage") ?? "";
+    if (!STAGE_RE.test(stage)) return c.json({ error: "stage must be research, plan, implement or verify." }, 400);
+    const { fm } = readCard(board.findCardPath(c.req.param("id")));
+    const tail = new JsonlTail(join(board.runDir(fm.id), "logs", `${stage}.jsonl`));
+    return streamSSE(c, async (stream) => {
+      const flush = async () => {
+        const lines = tail.read().flatMap(describeLogRecord);
+        if (lines.length) await stream.writeSSE({ event: "lines", data: JSON.stringify(lines) });
+      };
+      const onLog = (id: string, s: Stage) => {
+        if (id === fm.id && s === stage) void flush();
+      };
+      watcher.on("log", onLog);
+      await flush();
+      await stream.writeSSE({ event: "ready", data: "{}" });
+      while (!stream.aborted) {
+        await stream.sleep(heartbeat);
+        if (!stream.aborted) await stream.writeSSE({ event: "ping", data: "{}" });
+      }
+      watcher.off("log", onLog);
+    });
+  });
+
+  app.all("/api/*", (c) => c.json({ error: "Not found." }, 404));
+
+  const webRoot = opts.webRoot;
+  if (webRoot && existsSync(join(webRoot, "index.html"))) {
+    app.use("/assets/*", serveStatic({ root: webRoot }));
+    // Read per request so a rebuild (new asset hashes) shows without restarting.
+    app.get("*", (c) => c.html(readFileSync(join(webRoot, "index.html"), "utf8")));
+  } else {
+    app.get("*", (c) =>
+      c.html(
+        "<!doctype html><title>Tequio</title><p>The board isn't built yet. Run <code>npm run build</code>, then restart <code>tequio serve</code>.</p>",
+      ),
+    );
+  }
+  return app;
+}

@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import YAML from "yaml";
 import { z } from "zod";
 import { atomicWrite } from "./fsutil.js";
+import { CARD_BODY_TEMPLATE } from "./shared/templates.js";
 import { formatZodError, type Budget, type Config, type StageConfig } from "./config.js";
 import { CARD_TYPES, EXECUTOR_NAMES, STAGES, STATUSES, TequioError, WAITING_REASONS, type Stage } from "./types.js";
 
@@ -49,7 +51,7 @@ export type CardFrontmatter = z.infer<typeof CardFrontmatterSchema>;
  * and the body, belongs to the person.
  */
 export type CardPatch = Partial<
-  Pick<CardFrontmatter, "status" | "stage" | "cost_usd" | "turns" | "question" | "waiting_for" | "error" | "budget">
+  Pick<CardFrontmatter, "status" | "stage" | "cost_usd" | "turns" | "question" | "waiting_for" | "error" | "budget" | "gate_plan">
 >;
 const PATCHABLE: readonly (keyof CardPatch)[] = [
   "status",
@@ -60,6 +62,7 @@ const PATCHABLE: readonly (keyof CardPatch)[] = [
   "waiting_for",
   "error",
   "budget",
+  "gate_plan",
 ];
 
 export interface Card {
@@ -220,6 +223,24 @@ export function updateCard(path: string, patch: CardPatch | ((fm: CardFrontmatte
   return check;
 }
 
+export function bodyHash(body: string): string {
+  return createHash("sha256").update(body).digest("hex").slice(0, 16);
+}
+
+/**
+ * Replace a card's body, leaving the frontmatter exactly as it is on disk.
+ * `baseHash` is the hash of the body the editor started from; if the body
+ * changed since (say, in another editor), nothing is written.
+ */
+export function writeCardBody(path: string, body: string, baseHash: string): { ok: true; card: Card } | { ok: false; card: Card } {
+  const card = readCard(path);
+  if (bodyHash(card.body) !== baseHash) return { ok: false, card };
+  const text = serializeCard({ frontmatter: card.frontmatter, body: body.endsWith("\n") ? body : `${body}\n` });
+  const updated = parseCard(text, path);
+  atomicWrite(path, text);
+  return { ok: true, card: updated };
+}
+
 export function effectiveBudget(config: Config, fm: CardFrontmatter): Budget {
   return {
     max_turns: fm.budget?.max_turns ?? config.budget.max_turns,
@@ -243,7 +264,13 @@ export function slugify(title: string): string {
   return slug || "card";
 }
 
-export function newCardText(opts: { id: string; title: string; type: Card["fm"]["type"]; status: "backlog" | "ready" }): string {
+export function newCardText(opts: {
+  id: string;
+  title: string;
+  type: Card["fm"]["type"];
+  status: "backlog" | "ready";
+  body?: string;
+}): string {
   const line = (kv: string, comment?: string) => (comment ? `${kv.padEnd(24)}# ${comment}` : kv);
   // JSON.stringify quotes the title safely as a YAML scalar.
   const fm = [
@@ -261,16 +288,6 @@ export function newCardText(opts: { id: string; title: string; type: Card["fm"][
     line("waiting_for: null", "plan_approval | answer | budget | verify"),
     line("error: null"),
   ];
-  return `---
-${fm.join("\n")}
----
-## Goal
-Describe the outcome you want.
-
-## Acceptance criteria
-- A criterion the result can be checked against
-
-## Context
-Links, constraints, files.
-`;
+  const body = opts.body?.trim() ? opts.body : CARD_BODY_TEMPLATE;
+  return `---\n${fm.join("\n")}\n---\n${body.endsWith("\n") ? body : `${body}\n`}`;
 }

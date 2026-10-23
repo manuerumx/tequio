@@ -80,11 +80,11 @@ export class Board {
     return padId((ids.length ? Math.max(...ids) : 0) + 1);
   }
 
-  createCard(title: string, type: Card["fm"]["type"], status: "backlog" | "ready"): { id: string; path: string } {
+  createCard(title: string, type: Card["fm"]["type"], status: "backlog" | "ready", body?: string): { id: string; path: string } {
     if (!existsSync(this.cardsDir)) throw new TequioError(`No board at ${this.root}. Run \`tequio init\` first.`);
     const id = this.nextId();
     const path = join(this.cardsDir, `${id}-${slugify(title)}.card.md`);
-    writeFileSync(path, newCardText({ id, title, type, status }), { flag: "wx" });
+    writeFileSync(path, newCardText({ id, title, type, status, body }), { flag: "wx" });
     return { id, path };
   }
 }
