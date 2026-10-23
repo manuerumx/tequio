@@ -1,0 +1,258 @@
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { SDKMessage, SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
+import { describe, expect, it } from "vitest";
+import {
+  allowRulesFor,
+  buildQueryOptions,
+  checkToolCall,
+  ClaudeExecutor,
+  mapResult,
+  toolsFor,
+  type ToolPolicy,
+} from "../src/executors/claude.js";
+import type { StageRequest } from "../src/executors/types.js";
+import { tempDir } from "./helpers.js";
+
+function request(workDir: string, over: Partial<StageRequest> = {}): StageRequest {
+  return {
+    cardId: "0007",
+    stage: "implement",
+    attempt: 1,
+    workDir,
+    writableDirs: [join(workDir, "work")],
+    capabilities: ["read_files", "write_files", "web_search", "web_fetch"],
+    model: "claude-opus-5-5",
+    systemPrompt: "system",
+    prompt: "prompt",
+    outputSchema: { type: "object" },
+    limits: { maxTurns: 12, maxUsd: 1.5 },
+    signal: new AbortController().signal,
+    onEvent: () => {},
+    ...over,
+  };
+}
+
+const ENV = { PATH: "/usr/bin", HOME: "/Users/x", CLAUDE_CONFIG_DIR: "/b/.claude", ANTHROPIC_API_KEY: "sk-test" };
+
+describe("tool mapping", () => {
+  it("maps capabilities to Agent SDK tools", () => {
+    expect(toolsFor(["read_files", "web_search"])).toEqual(["Read", "Glob", "Grep", "WebSearch"]);
+    expect(toolsFor(["read_files", "write_files", "bash"])).toEqual(["Read", "Glob", "Grep", "Write", "Edit", "Bash"]);
+    expect(() => toolsFor(["browser"])).toThrow(/Milestone 5/);
+  });
+
+  it("scopes file rules to absolute paths instead of approving tools globally", () => {
+    const rules = allowRulesFor(["Read", "Glob", "Grep", "Write", "Edit", "WebFetch"], "/b/runs/0007", ["/b/runs/0007/work"]);
+    expect(rules).toEqual(["Read(//b/runs/0007/**)", "Edit(//b/runs/0007/work/**)", "WebFetch"]);
+  });
+});
+
+describe("buildQueryOptions", () => {
+  it("locks the session down", () => {
+    const dir = tempDir();
+    mkdirSync(join(dir, "work"));
+    const options = buildQueryOptions(request(dir), { env: ENV, abortController: new AbortController() });
+    expect(options).toMatchObject({
+      cwd: dir,
+      model: "claude-opus-5-5",
+      systemPrompt: "system",
+      tools: ["Read", "Glob", "Grep", "Write", "Edit", "WebSearch", "WebFetch"],
+      allowedTools: [`Read(/${dir}/**)`, `Edit(/${dir}/work/**)`, "WebSearch", "WebFetch"],
+      permissionMode: "dontAsk",
+      settingSources: [],
+      strictMcpConfig: true,
+      skills: [],
+      maxTurns: 12,
+      maxBudgetUsd: 1.5,
+      outputFormat: { type: "json_schema", schema: { type: "object" } },
+      env: ENV,
+      persistSession: true,
+    });
+    expect(options.hooks?.PreToolUse).toHaveLength(1);
+    expect(options).not.toHaveProperty("allowDangerouslySkipPermissions");
+  });
+
+  it("installs a PreToolUse hook that denies paths outside the run folder", async () => {
+    const dir = tempDir();
+    const options = buildQueryOptions(request(dir), { env: ENV, abortController: new AbortController() });
+    const hook = options.hooks!.PreToolUse![0]!.hooks[0]!;
+    const base = { session_id: "s", transcript_path: "t", cwd: dir, hook_event_name: "PreToolUse" as const, tool_use_id: "u" };
+    const denied = await hook({ ...base, tool_name: "Read", tool_input: { file_path: "/etc/passwd" } }, "u", { signal: new AbortController().signal });
+    expect(denied).toMatchObject({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny" } });
+    const passed = await hook({ ...base, tool_name: "Read", tool_input: { file_path: "research.md" } }, "u", { signal: new AbortController().signal });
+    expect(passed).toEqual({});
+  });
+});
+
+describe("checkToolCall", () => {
+  const dir = tempDir();
+  const work = join(dir, "work");
+  mkdirSync(work);
+  writeFileSync(join(dir, "plan.md"), "x");
+  const outside = tempDir();
+  symlinkSync(outside, join(dir, "escape"));
+  const policy: ToolPolicy = { cwd: dir, tools: ["Read", "Glob", "Grep", "Write", "Edit", "WebFetch"], readRoots: [dir], writeRoots: [work] };
+
+  it.each([
+    ["Read", { file_path: join(dir, "plan.md") }],
+    ["Read", { file_path: "plan.md" }],
+    ["Grep", { pattern: "foo" }],
+    ["Glob", { pattern: "**/*.md" }],
+    ["Write", { file_path: join(work, "notes.md"), content: "" }],
+    ["Edit", { file_path: "work/new/deep.md", old_string: "a", new_string: "b" }],
+    ["WebFetch", { url: "https://example.com", prompt: "p" }],
+    ["StructuredOutput", { anything: true }],
+  ])("allows %s %j", (tool, input) => {
+    expect(checkToolCall(tool, input, policy)).toBeNull();
+  });
+
+  it.each([
+    ["Read", { file_path: "/etc/hosts" }, /outside/],
+    ["Read", { file_path: "../../secrets" }, /outside/],
+    ["Read", { file_path: "~/.ssh/id_rsa" }, /outside/],
+    ["Read", { file_path: "escape/file.txt" }, /outside/],
+    ["Grep", { pattern: "x", path: "/Users" }, /outside/],
+    ["Glob", { pattern: "/Users/**/*.env" }, /outside/],
+    ["Glob", { pattern: "../**/*" }, /outside/],
+    ["Write", { file_path: join(dir, "result.md"), content: "" }, /not allowed/],
+    ["Edit", { file_path: "/tmp/x", old_string: "a", new_string: "b" }, /not allowed/],
+    ["Bash", { command: "ls" }, /not available/],
+    ["Agent", { prompt: "x" }, /not available/],
+  ])("denies %s %j", (tool, input, why) => {
+    expect(checkToolCall(tool, input, policy)).toMatch(why);
+  });
+});
+
+function result(over: Record<string, unknown>): SDKResultMessage {
+  return {
+    type: "result",
+    subtype: "success",
+    uuid: "00000000-0000-0000-0000-000000000000",
+    session_id: "sess-1",
+    duration_ms: 1000,
+    duration_api_ms: 900,
+    is_error: false,
+    num_turns: 7,
+    result: "ok",
+    stop_reason: "end_turn",
+    total_cost_usd: 0.4321,
+    usage: {},
+    modelUsage: {},
+    permission_denials: [],
+    structured_output: { status: "done" },
+    ...over,
+  } as unknown as SDKResultMessage;
+}
+
+describe("mapResult", () => {
+  it("maps success with structured output", () => {
+    expect(mapResult(result({}))).toMatchObject({
+      outcome: "completed",
+      output: { status: "done" },
+      turns: 7,
+      costUsd: 0.4321,
+      costReported: true,
+      sessionId: "sess-1",
+      errors: [],
+    });
+  });
+
+  it("treats success without structured output as an error", () => {
+    expect(mapResult(result({ structured_output: undefined }))).toMatchObject({ outcome: "error", errors: [expect.stringMatching(/structured/)] });
+  });
+
+  it("treats success flagged is_error as an error", () => {
+    expect(mapResult(result({ is_error: true, result: "Credit balance is too low" }))).toMatchObject({
+      outcome: "error",
+      errors: ["Credit balance is too low"],
+    });
+  });
+
+  it.each([
+    ["error_max_turns", "turns_exhausted"],
+    ["error_max_budget_usd", "budget_exhausted"],
+    ["error_during_execution", "error"],
+    ["error_max_structured_output_retries", "error"],
+  ])("maps %s to %s and keeps the spend", (subtype, outcome) => {
+    const mapped = mapResult(result({ subtype, errors: ["e"], structured_output: undefined }), { lastText: "partial" });
+    expect(mapped).toMatchObject({ outcome, turns: 7, costUsd: 0.4321, partialText: "partial" });
+  });
+
+  it("reports a missing result", () => {
+    expect(mapResult(undefined, { thrown: new Error("exit 1"), stderrTail: ["boom"] })).toMatchObject({
+      outcome: "error",
+      turns: 0,
+      costUsd: 0,
+      errors: ["Session failed: exit 1", "boom"],
+    });
+    expect(mapResult(undefined, { aborted: true }).errors).toEqual(["Cancelled."]);
+  });
+});
+
+describe("ClaudeExecutor with a scripted SDK stream", () => {
+  const init = (apiKeySource: string) =>
+    ({ type: "system", subtype: "init", session_id: "sess-1", apiKeySource, tools: [], model: "m" }) as unknown as SDKMessage;
+  const assistant = (text: string) =>
+    ({ type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "text", text }] } }) as unknown as SDKMessage;
+
+  function fakeQuery(messages: SDKMessage[], opts: { throwAfter?: boolean } = {}) {
+    const calls: { prompt: unknown; options: unknown }[] = [];
+    const fn = ((params: { prompt: unknown; options: unknown }) => {
+      calls.push(params);
+      async function* gen() {
+        for (const m of messages) yield m;
+        if (opts.throwAfter) throw new Error("Claude Code process exited with code 1");
+      }
+      return Object.assign(gen(), { close: () => {} });
+    }) as unknown as ConstructorParameters<typeof ClaudeExecutor>[0]["queryFn"];
+    return { fn, calls };
+  }
+
+  function executor(fn: ConstructorParameters<typeof ClaudeExecutor>[0]["queryFn"]) {
+    return new ClaudeExecutor({
+      apiKey: "sk-test",
+      agentConfigDir: "/b/.claude",
+      queryFn: fn,
+      parentEnv: { PATH: "/usr/bin", HOME: "/Users/x", ANTHROPIC_AUTH_TOKEN: "stray", CLAUDE_CODE_OAUTH_TOKEN: "stray" },
+    });
+  }
+
+  it("runs a stage, forwards every event and passes a clean env", async () => {
+    const dir = tempDir();
+    const messages = [init("ANTHROPIC_API_KEY"), assistant("Working"), result({})];
+    const { fn, calls } = fakeQuery(messages);
+    const events: unknown[] = [];
+    const res = await executor(fn).runStage(request(dir, { onEvent: (e) => events.push(e) }));
+
+    expect(res).toMatchObject({ outcome: "completed", turns: 7, costUsd: 0.4321, sessionId: "sess-1" });
+    expect(events).toEqual(messages);
+    const env = (calls[0]!.options as { env: Record<string, string> }).env;
+    expect(env).toEqual({
+      PATH: "/usr/bin",
+      HOME: "/Users/x",
+      ANTHROPIC_API_KEY: "sk-test",
+      CLAUDE_CONFIG_DIR: "/b/.claude",
+      CLAUDE_AGENT_SDK_CLIENT_APP: "tequio/0.1.0",
+      CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: "1",
+    });
+  });
+
+  it("refuses to continue when the session is not using the Tequio key", async () => {
+    const dir = tempDir();
+    const { fn } = fakeQuery([init("/login managed key"), assistant("should not get here"), result({})]);
+    const res = await executor(fn).runStage(request(dir));
+    expect(res.outcome).toBe("error");
+    expect(res.errors[0]).toMatch(/authenticated with "\/login managed key"/);
+  });
+
+  it("keeps the error result when the SDK throws after yielding it", async () => {
+    const dir = tempDir();
+    const { fn } = fakeQuery(
+      [init("ANTHROPIC_API_KEY"), assistant("half a plan"), result({ subtype: "error_max_budget_usd", errors: [], structured_output: undefined })],
+      { throwAfter: true },
+    );
+    const res = await executor(fn).runStage(request(dir));
+    expect(res).toMatchObject({ outcome: "budget_exhausted", costUsd: 0.4321, partialText: "half a plan" });
+  });
+});

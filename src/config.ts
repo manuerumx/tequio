@@ -1,0 +1,122 @@
+import { readFileSync, existsSync } from "node:fs";
+import YAML from "yaml";
+import { z } from "zod";
+import { EXECUTOR_NAMES, TequioError } from "./types.js";
+
+const StageConfigSchema = z.object({
+  executor: z.enum(EXECUTOR_NAMES),
+  model: z.string().min(1),
+});
+export type StageConfig = z.infer<typeof StageConfigSchema>;
+
+export const BudgetSchema = z.object({
+  max_turns: z.number().int().positive(),
+  max_usd: z.number().positive(),
+});
+export type Budget = z.infer<typeof BudgetSchema>;
+
+export const ConfigSchema = z.object({
+  version: z.literal(1),
+  gates: z.object({ plan: z.boolean() }),
+  budget: BudgetSchema,
+  concurrency: z.number().int().positive(),
+  verify: z.object({ max_retries: z.number().int().min(0) }),
+  stages: z.object({
+    research: StageConfigSchema,
+    plan: StageConfigSchema,
+    implement: StageConfigSchema,
+    verify: StageConfigSchema,
+  }),
+  repos: z.object({ allow: z.array(z.string()) }),
+  notes: z.object({ vault: z.string().nullable() }),
+});
+export type Config = z.infer<typeof ConfigSchema>;
+
+export const DEFAULT_CONFIG: Config = {
+  version: 1,
+  gates: { plan: true },
+  budget: { max_turns: 60, max_usd: 5 },
+  concurrency: 1,
+  verify: { max_retries: 2 },
+  stages: {
+    research: { executor: "claude", model: "claude-sonnet-5-5" },
+    plan: { executor: "claude", model: "claude-opus-5-5" },
+    implement: { executor: "claude", model: "claude-opus-5-5" },
+    verify: { executor: "claude", model: "claude-sonnet-5-5" },
+  },
+  repos: { allow: [] },
+  notes: { vault: null },
+};
+
+/** Written by `tequio init`. Kept in sync with DEFAULT_CONFIG by a test. */
+export const CONFIG_TEMPLATE = `# Tequio board configuration
+version: 1
+
+gates:
+  plan: true                # pause for plan approval (enforced from Milestone 2)
+
+budget:                     # per-card defaults; a card's own budget overrides these
+  max_turns: 60
+  max_usd: 5
+
+concurrency: 1              # cards running at once
+
+verify:
+  max_retries: 2            # Implement retries after a failed Verify, then Waiting
+
+stages:                     # executor and model per stage; cards may override
+  research:  { executor: claude, model: claude-sonnet-5-5 }
+  plan:      { executor: claude, model: claude-opus-5-5 }
+  implement: { executor: claude, model: claude-opus-5-5 }
+  verify:    { executor: claude, model: claude-sonnet-5-5 }
+
+repos:
+  allow: []                 # code cards: repos agents may work in (Milestone 4)
+
+notes:
+  vault: null               # Obsidian vault path for finished research cards
+`;
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/** Merge `override` into `base`; objects merge recursively, everything else replaces. */
+export function deepMerge<T>(base: T, override: unknown): T {
+  if (!isPlainObject(base) || !isPlainObject(override)) {
+    return (override === undefined ? base : override) as T;
+  }
+  const out: Record<string, unknown> = { ...base };
+  for (const [key, value] of Object.entries(override)) {
+    out[key] = key in out ? deepMerge(out[key], value) : value;
+  }
+  return out as T;
+}
+
+export function formatZodError(prefix: string, error: z.ZodError): string {
+  const lines = error.issues.map((issue) => {
+    const where = issue.path.length ? issue.path.join(".") : "(root)";
+    return `  ${where}: ${issue.message}`;
+  });
+  return `${prefix}\n${lines.join("\n")}`;
+}
+
+export function parseConfig(text: string, source = "config.yaml"): Config {
+  let raw: unknown;
+  try {
+    raw = YAML.parse(text) ?? {};
+  } catch (err) {
+    throw new TequioError(`${source}: invalid YAML: ${(err as Error).message}`);
+  }
+  if (!isPlainObject(raw)) throw new TequioError(`${source}: expected a mapping at the top level`);
+  const result = ConfigSchema.safeParse(deepMerge(DEFAULT_CONFIG, raw));
+  if (!result.success) throw new TequioError(formatZodError(`${source} is invalid:`, result.error));
+  return result.data;
+}
+
+export function loadConfig(path: string): Config {
+  if (!existsSync(path)) {
+    throw new TequioError(`No config at ${path}. Run \`tequio init\` first.`);
+  }
+  return parseConfig(readFileSync(path, "utf8"), path);
+}
