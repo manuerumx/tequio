@@ -1,0 +1,80 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { z } from "zod";
+import { BudgetSchema } from "./config.js";
+import { atomicWrite } from "./fsutil.js";
+import { STAGES, TequioError } from "./types.js";
+
+/** An extra section for a fresh-session prompt: reviewer feedback, verify findings, an earlier Q&A. */
+const NoteSchema = z.object({ heading: z.string(), text: z.string() });
+export type Note = z.infer<typeof NoteSchema>;
+
+/**
+ * One unit of work: run `stage` as `attempt`. With `resume`, the stage's
+ * earlier session continues with `message`; if that session can't be resumed,
+ * the stage starts fresh and `notes` carry what the resumed session would have known.
+ */
+const StepSchema = z.object({
+  stage: z.enum(STAGES),
+  attempt: z.number().int().positive(),
+  resume: z.object({ sessionId: z.string(), message: z.string() }).optional(),
+  notes: z.array(NoteSchema).default([]),
+});
+export type Step = z.infer<typeof StepSchema>;
+
+/** Why the card stopped, and what it needs to continue. */
+const PendingSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("plan_approval"), stage: z.literal("plan"), attempt: z.number().int(), sessionId: z.string().optional() }),
+  z.object({
+    kind: z.literal("answer"),
+    stage: z.enum(STAGES),
+    attempt: z.number().int(),
+    sessionId: z.string().optional(),
+    question: z.string(),
+  }),
+  // `then` is the step to run once the budget allows it.
+  z.object({ kind: z.literal("budget"), budgetAtStop: BudgetSchema, then: StepSchema }),
+  z.object({ kind: z.literal("verify"), attempt: z.number().int() }),
+  z.object({ kind: z.literal("review"), attempt: z.number().int() }),
+  z.object({ kind: z.literal("failed"), step: StepSchema }),
+]);
+export type Pending = z.infer<typeof PendingSchema>;
+
+const RunStateSchema = z.object({
+  version: z.literal(1),
+  /** What to run when the card is next picked up (status in_progress with no live run). */
+  next: StepSchema.nullable(),
+  /** Set while a stage runs, so a crash can resume or restart it. */
+  current: z.object({ stage: z.enum(STAGES), attempt: z.number().int(), sessionId: z.string().optional() }).nullable(),
+  pending: PendingSchema.nullable(),
+  /** Implement/Verify attempt counter; Verify uses the attempt of the Implement it checks. */
+  implementAttempt: z.number().int().min(0),
+  /** Implement retries spent on the current verify cycle. */
+  verifyRetries: z.number().int().min(0),
+  /** Last known totals per agent session, to turn cumulative resume totals into per-call spend. */
+  sessions: z.record(z.string(), z.object({ stage: z.enum(STAGES), costUsd: z.number(), turns: z.number().int() })),
+  feedback: z.array(
+    z.object({ kind: z.enum(["revise", "answer", "send_back"]), stage: z.enum(STAGES), text: z.string(), at: z.string() }),
+  ),
+});
+export type RunState = z.infer<typeof RunStateSchema>;
+
+export function freshState(): RunState {
+  return { version: 1, next: null, current: null, pending: null, implementAttempt: 0, verifyRetries: 0, sessions: {}, feedback: [] };
+}
+
+export function statePath(runDir: string): string {
+  return join(runDir, "state.json");
+}
+
+export function loadState(runDir: string): RunState | null {
+  const path = statePath(runDir);
+  if (!existsSync(path)) return null;
+  const result = RunStateSchema.safeParse(JSON.parse(readFileSync(path, "utf8")));
+  if (!result.success) throw new TequioError(`${path} is invalid: ${result.error.issues[0]?.message}`);
+  return result.data;
+}
+
+export function saveState(runDir: string, state: RunState): void {
+  atomicWrite(statePath(runDir), `${JSON.stringify(state, null, 2)}\n`);
+}

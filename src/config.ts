@@ -1,6 +1,7 @@
 import { readFileSync, existsSync } from "node:fs";
 import YAML from "yaml";
 import { z } from "zod";
+import { setFrontmatterScalar } from "./card.js";
 import { EXECUTOR_NAMES, TequioError } from "./types.js";
 
 const StageConfigSchema = z.object({
@@ -119,4 +120,26 @@ export function loadConfig(path: string): Config {
     throw new TequioError(`No config at ${path}. Run \`tequio init\` first.`);
   }
   return parseConfig(readFileSync(path, "utf8"), path);
+}
+
+/**
+ * Set notes.vault in config.yaml text, changing only that line when it is
+ * written the usual way (as in CONFIG_TEMPLATE), so comments stay put.
+ */
+export function setVaultInConfig(text: string, vault: string): string {
+  const lines = text.split("\n");
+  const notes = lines.findIndex((l) => /^notes:\s*(#.*)?$/.test(l));
+  if (notes !== -1) {
+    for (let i = notes + 1; i < lines.length && /^(\s|$)/.test(lines[i]!); i++) {
+      const m = /^(\s+)vault:(.*)$/.exec(lines[i]!);
+      if (!m) continue;
+      const updated = setFrontmatterScalar(`vault:${m[2]}`, "vault", vault);
+      if (updated === null) break;
+      lines[i] = `${m[1]}${updated}`;
+      return lines.join("\n");
+    }
+  }
+  const doc = YAML.parseDocument(text);
+  doc.setIn(["notes", "vault"], vault);
+  return doc.toString();
 }

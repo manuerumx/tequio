@@ -8,7 +8,7 @@
     "tequio": "dist/cli.js"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=20.19"
   },
   "scripts": {
     "tequio": "tsx src/cli.ts",
@@ -21,6 +21,7 @@
     "@anthropic-ai/claude-agent-sdk": "0.3.309",
     "@anthropic-ai/sdk": "^1.2.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "chokidar": "^5.0.0",
     "dotenv": "^18.0.9",
     "yaml": "^2.9.1",
     "zod": "^4.6.7"

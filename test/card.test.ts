@@ -91,6 +91,16 @@ describe("updateCard", () => {
     for (const i of [2, 3, 6, 7, 8, 9]) expect(after[i]).toBe(before[i]);
   });
 
+  it("writes the budget as a one-line map and waiting_for as a scalar", () => {
+    const board = tempBoard();
+    const path = writeCard(board);
+    updateCard(path, { budget: { max_turns: 80, max_usd: 7.5 }, waiting_for: "budget" });
+    const text = readFileSync(path, "utf8");
+    expect(text).toContain("budget: { max_turns: 80, max_usd: 7.5 }\n");
+    expect(text).toContain("waiting_for: budget");
+    expect(readCard(path).fm).toMatchObject({ budget: { max_turns: 80, max_usd: 7.5 }, waiting_for: "budget" });
+  });
+
   it("re-reads the file, so edits made meanwhile survive", () => {
     const board = tempBoard();
     const path = writeCard(board);

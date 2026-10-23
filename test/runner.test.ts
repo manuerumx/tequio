@@ -8,9 +8,12 @@ import { defaultFakeOutput, FakeExecutor, type FakeScript } from "../src/executo
 import { runCard } from "../src/runner.js";
 import { PRD_CARD, tempBoard, writeCard } from "./helpers.js";
 
+/** The PRD card with the plan gate off, so these tests cover the loop without stopping at the gate. */
+const NO_GATE = PRD_CARD.replace("gate_plan: true", "gate_plan: false");
+
 function setup(script: FakeScript = {}, opts: { config?: Partial<Config>; card?: string } = {}) {
   const board = tempBoard();
-  const cardPath = writeCard(board, opts.card ?? PRD_CARD);
+  const cardPath = writeCard(board, opts.card ?? NO_GATE);
   const fake = new FakeExecutor(script);
   const config = { ...DEFAULT_CONFIG, ...opts.config };
   const run = () => runCard({ board, config, getExecutor: () => fake, now: () => new Date("2026-10-23T12:00:00Z") }, "7");
@@ -91,7 +94,7 @@ describe("runCard happy path", () => {
 
 describe("budget", () => {
   it("passes what is left of the card's budget to each stage", async () => {
-    const card = PRD_CARD.replace("cost_usd: 0", "cost_usd: 4.5\nturns: 50");
+    const card = NO_GATE.replace("cost_usd: 0", "cost_usd: 4.5\nturns: 50");
     const { fake, run } = setup({ research: { turns: 2, costUsd: 0.1 } }, { card });
     await run();
     expect(fake.requests[0]!.limits).toEqual({ maxTurns: 10, maxUsd: 0.5 });
@@ -176,10 +179,10 @@ describe("stops and failures", () => {
   });
 
   it("only runs ready research cards", async () => {
-    const backlog = setup({}, { card: PRD_CARD.replace("status: ready", "status: backlog") });
-    await expect(backlog.run()).rejects.toThrow(/is backlog; only ready cards can run/);
-    const code = setup({}, { card: PRD_CARD.replace("type: research", "type: code") });
-    await expect(code.run()).rejects.toThrow(/research cards only/);
+    const backlog = setup({}, { card: NO_GATE.replace("status: ready", "status: backlog") });
+    await expect(backlog.run()).rejects.toThrow(/is backlog; only ready or in-progress cards can run/);
+    const code = setup({}, { card: NO_GATE.replace("type: research", "type: code") });
+    await expect(code.run()).rejects.toThrow(/only research cards run/);
     expect(backlog.fake.requests).toHaveLength(0);
   });
 
@@ -234,7 +237,7 @@ describe("verify loop", () => {
 describe("executor selection", () => {
   it("asks for the executor configured per stage", async () => {
     const board: Board = tempBoard();
-    writeCard(board, PRD_CARD.replace("cost_usd: 0", "cost_usd: 0\nstages: { research: { executor: fake } }"));
+    writeCard(board, NO_GATE.replace("cost_usd: 0", "cost_usd: 0\nstages: { research: { executor: fake } }"));
     const asked: string[] = [];
     const fake = new FakeExecutor();
     await runCard({ board, config: DEFAULT_CONFIG, getExecutor: (name) => (asked.push(name), fake) }, "7");

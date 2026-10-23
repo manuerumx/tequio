@@ -144,11 +144,14 @@ export function buildQueryOptions(
     env: ctx.env,
     abortController: ctx.abortController,
     persistSession: true,
+    ...(req.resume ? { resume: req.resume.sessionId } : {}),
     ...(ctx.stderr ? { stderr: ctx.stderr } : {}),
   };
 }
 
 export interface RunContext {
+  /** Set when the call resumed a session; its last known total is subtracted from the result's. */
+  resumed?: { priorCostUsd: number };
   authProblem?: string;
   aborted?: boolean;
   thrown?: unknown;
@@ -157,21 +160,38 @@ export interface RunContext {
   stderrTail?: string[];
 }
 
+const RESUME_NOT_FOUND = /No conversation found with session ID/i;
+
+/**
+ * A resumed call reports the session's whole spend in total_cost_usd, while
+ * num_turns covers only this call (both confirmed against the API). If the
+ * total is below the last known one, the transcript didn't restore its
+ * totals (e.g. after a crash) and the total is this call's own spend.
+ */
+function spend(total: number, prior: number | undefined): { costUsd: number; sessionCostUsd: number } {
+  if (prior === undefined) return { costUsd: total, sessionCostUsd: total };
+  return total >= prior ? { costUsd: total - prior, sessionCostUsd: total } : { costUsd: total, sessionCostUsd: prior + total };
+}
+
 export function mapResult(result: SDKResultMessage | undefined, ctx: RunContext = {}): StageResult {
   const base = {
     turns: result?.num_turns ?? 0,
-    costUsd: result?.total_cost_usd ?? 0,
+    ...spend(result?.total_cost_usd ?? 0, ctx.resumed?.priorCostUsd),
     costReported: true,
     sessionId: result?.session_id ?? ctx.sessionId,
     partialText: ctx.lastText,
   };
   if (ctx.authProblem) return { ...base, outcome: "error", errors: [ctx.authProblem] };
+  if (ctx.aborted && !(result?.subtype === "success" && !result.is_error)) {
+    return { ...base, outcome: "cancelled", errors: ["Cancelled."] };
+  }
+  if (ctx.resumed && result?.subtype === "error_during_execution" && result.errors.some((e) => RESUME_NOT_FOUND.test(e))) {
+    return { ...base, outcome: "resume_failed", errors: result.errors };
+  }
   if (!result) {
-    const why = ctx.aborted
-      ? "Cancelled."
-      : ctx.thrown
-        ? `Session failed: ${(ctx.thrown as Error).message ?? String(ctx.thrown)}`
-        : "Session ended without a result message.";
+    const why = ctx.thrown
+      ? `Session failed: ${(ctx.thrown as Error).message ?? String(ctx.thrown)}`
+      : "Session ended without a result message.";
     return { ...base, outcome: "error", errors: [why, ...(ctx.stderrTail ?? []).slice(-5)] };
   }
   switch (result.subtype) {
@@ -201,6 +221,7 @@ function assistantText(msg: SDKMessage): string | undefined {
 
 export class ClaudeExecutor implements Executor {
   readonly name = "claude" as const;
+  readonly supportsResume = true;
 
   constructor(
     private readonly opts: {
@@ -220,7 +241,7 @@ export class ClaudeExecutor implements Executor {
     if (req.signal.aborted) abortController.abort();
     req.signal.addEventListener("abort", onAbort, { once: true });
 
-    const ctx: RunContext = { stderrTail: [] };
+    const ctx: RunContext = { stderrTail: [], ...(req.resume ? { resumed: { priorCostUsd: req.resume.priorCostUsd } } : {}) };
     const options = buildQueryOptions(req, {
       env: buildAgentEnv({
         apiKey: this.opts.apiKey,
@@ -235,12 +256,13 @@ export class ClaudeExecutor implements Executor {
     });
 
     let result: SDKResultMessage | undefined;
-    const q = (this.opts.queryFn ?? query)({ prompt: req.prompt, options });
+    const q = (this.opts.queryFn ?? query)({ prompt: req.resume?.message ?? req.prompt, options });
     try {
       for await (const msg of q) {
         req.onEvent(msg);
         if (msg.type === "system" && msg.subtype === "init") {
           ctx.sessionId = msg.session_id;
+          req.onSession?.(msg.session_id);
           if (msg.apiKeySource !== "ANTHROPIC_API_KEY") {
             ctx.authProblem = `Refusing to run: the session authenticated with "${msg.apiKeySource}", not the Tequio API key.`;
             abortController.abort();

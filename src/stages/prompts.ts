@@ -1,4 +1,5 @@
 import type { CardFrontmatter } from "../card.js";
+import type { Note } from "../state.js";
 import type { Stage } from "../types.js";
 import { outputFileFor } from "./definitions.js";
 
@@ -38,8 +39,8 @@ export interface PromptInputs {
   progress: string;
   /** Earlier stage outputs, in pipeline order. */
   priorOutputs: { stage: Stage; content: string }[];
-  /** Verify's report from the previous attempt, on an Implement retry. */
-  verifyFindings?: string;
+  /** Extra sections: verify findings, reviewer feedback, an earlier question and answer. */
+  notes: Note[];
   attempt: number;
 }
 
@@ -52,12 +53,29 @@ export function userPromptFor(stage: Stage, input: PromptInputs): string {
   for (const prior of input.priorOutputs) {
     sections.push(`## ${outputFileFor(prior.stage)} (from the ${prior.stage} stage)\n\n${prior.content.trim()}`);
   }
-  if (input.verifyFindings) {
-    sections.push(
-      `## Verify findings from the previous attempt\n\nThe last result failed verification. Address every failed criterion below.\n\n${input.verifyFindings.trim()}`,
-    );
-  }
+  for (const note of input.notes) sections.push(`## ${note.heading}\n\n${note.text.trim()}`);
   const retry = input.attempt > 1 ? ` This is attempt ${input.attempt}.` : "";
   sections.push(`## Your task\n\nRun the ${stage} stage for this card now.${retry}`);
   return sections.join("\n\n---\n\n");
 }
+
+/** Messages that continue a stage's earlier session. */
+export const resumeMessages = {
+  answer: (stage: Stage, question: string, answer: string) =>
+    `You asked: ${question}\n\nThe person answered: ${answer}\n\nContinue the ${stage} stage and return your final answer.`,
+  revise: (comment: string) =>
+    `The person reviewed your plan and asks for changes:\n\n${comment}\n\nRevise the plan and return the complete updated plan.md.`,
+  budget: (stage: Stage) =>
+    `Your budget was raised. Continue the ${stage} stage where you left off and return your final answer.`,
+  interrupted: (stage: Stage) =>
+    `Your session was interrupted. Continue the ${stage} stage where you left off and return your final answer.`,
+};
+
+/** Note headings, shared by the runner and actions so tests can find them. */
+export const NOTE_HEADINGS = {
+  verifyFindings: "Verify findings from the previous attempt",
+  reviewerFeedback: "Feedback from the person's review",
+  earlierAnswer: "An earlier question and the person's answer",
+  planRevision: "Changes the person asked for in the plan",
+  earlierStop: "An earlier session of this stage",
+};

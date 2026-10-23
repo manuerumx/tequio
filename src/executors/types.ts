@@ -17,7 +17,14 @@ export interface StageRequest {
   capabilities: Capability[];
   model: string;
   systemPrompt: string;
+  /** The full stage prompt for a fresh session. */
   prompt: string;
+  /**
+   * Continue an earlier session with `message` instead of starting fresh.
+   * `priorCostUsd` is that session's last known total, so the executor can
+   * report only this call's spend.
+   */
+  resume?: { sessionId: string; message: string; priorCostUsd: number };
   /** JSON Schema (draft-07) the final answer must match. */
   outputSchema: Record<string, unknown>;
   /** What is left of the card's budget; the session must stop at either. */
@@ -25,19 +32,32 @@ export interface StageRequest {
   signal: AbortSignal;
   /** Every raw executor event, for logs/<stage>.jsonl and live progress. */
   onEvent: (event: unknown) => void;
+  /** Called as soon as the session id is known, so a crash can resume it. */
+  onSession?: (sessionId: string) => void;
 }
 
-export type StageOutcome = "completed" | "turns_exhausted" | "budget_exhausted" | "error";
+export type StageOutcome =
+  | "completed"
+  | "turns_exhausted"
+  | "budget_exhausted"
+  | "error"
+  /** The signal was aborted; the session may be resumed later. */
+  | "cancelled"
+  /** `resume` was requested but the session doesn't exist; start fresh instead. */
+  | "resume_failed";
 
 export interface StageResult {
   outcome: StageOutcome;
   /** The structured answer, unvalidated. Present when outcome is "completed". */
   output?: unknown;
+  /** Turns and spend of this call only, not of earlier calls in a resumed session. */
   turns: number;
   costUsd: number;
   /** False when the executor can't report spend (cost is then recorded as $0). */
   costReported: boolean;
   sessionId?: string;
+  /** The session's running total after this call, for the next resume. */
+  sessionCostUsd?: number;
   /** Last assistant text, kept when a stage stops early. */
   partialText?: string;
   errors: string[];
@@ -45,5 +65,7 @@ export interface StageResult {
 
 export interface Executor {
   readonly name: ExecutorName;
+  /** Whether `StageRequest.resume` is honored; if not, the runner always starts fresh. */
+  readonly supportsResume: boolean;
   runStage(req: StageRequest): Promise<StageResult>;
 }

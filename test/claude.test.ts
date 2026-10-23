@@ -256,3 +256,60 @@ describe("ClaudeExecutor with a scripted SDK stream", () => {
     expect(res).toMatchObject({ outcome: "budget_exhausted", costUsd: 0.4321, partialText: "half a plan" });
   });
 });
+
+describe("ClaudeExecutor resume", () => {
+  const init = (sessionId = "sess-1") =>
+    ({ type: "system", subtype: "init", session_id: sessionId, apiKeySource: "ANTHROPIC_API_KEY", tools: [], model: "m" }) as unknown as SDKMessage;
+
+  function scripted(messages: SDKMessage[]) {
+    const calls: { prompt: unknown; options: Record<string, unknown> }[] = [];
+    const fn = ((params: { prompt: unknown; options: Record<string, unknown> }) => {
+      calls.push(params);
+      async function* gen() {
+        for (const m of messages) yield m;
+      }
+      return Object.assign(gen(), { close: () => {} });
+    }) as unknown as ConstructorParameters<typeof ClaudeExecutor>[0]["queryFn"];
+    return { calls, executor: new ClaudeExecutor({ apiKey: "sk-test", agentConfigDir: "/b/.claude", queryFn: fn, parentEnv: {} }) };
+  }
+
+  it("passes the session id and sends the message as the prompt", async () => {
+    const { calls, executor } = scripted([init(), result({ total_cost_usd: 0.5 })]);
+    const sessions: string[] = [];
+    const res = await executor.runStage(
+      request(tempDir(), { resume: { sessionId: "sess-1", message: "Answer: eu", priorCostUsd: 0.3 }, onSession: (s) => sessions.push(s) }),
+    );
+    expect(calls[0]!.prompt).toBe("Answer: eu");
+    expect(calls[0]!.options.resume).toBe("sess-1");
+    expect(sessions).toEqual(["sess-1"]);
+    // total_cost_usd is cumulative on resume; num_turns is per call (both confirmed against the API).
+    expect(res).toMatchObject({ outcome: "completed", costUsd: 0.2, sessionCostUsd: 0.5, turns: 7 });
+    expect(res.costUsd).toBeCloseTo(0.2, 10);
+  });
+
+  it("treats a total below the known one as this call's own spend", () => {
+    expect(mapResult(result({ total_cost_usd: 0.1 }), { resumed: { priorCostUsd: 0.4 } })).toMatchObject({
+      costUsd: 0.1,
+      sessionCostUsd: 0.5,
+    });
+  });
+
+  it("reports a missing session as resume_failed", () => {
+    const missing = result({
+      subtype: "error_during_execution",
+      is_error: true,
+      num_turns: 0,
+      total_cost_usd: 0,
+      errors: ["No conversation found with session ID: 00000000-0000-4000-8000-000000000000"],
+      structured_output: undefined,
+    });
+    expect(mapResult(missing, { resumed: { priorCostUsd: 0 } }).outcome).toBe("resume_failed");
+    expect(mapResult(missing).outcome).toBe("error");
+  });
+
+  it("reports an aborted run as cancelled, keeping its spend", () => {
+    const res = mapResult(result({ subtype: "error_during_execution", errors: ["aborted"], structured_output: undefined }), { aborted: true });
+    expect(res).toMatchObject({ outcome: "cancelled", costUsd: 0.4321 });
+    expect(mapResult(result({}), { aborted: true }).outcome).toBe("completed");
+  });
+});

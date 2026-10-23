@@ -4,7 +4,7 @@ import YAML from "yaml";
 import { z } from "zod";
 import { atomicWrite } from "./fsutil.js";
 import { formatZodError, type Budget, type Config, type StageConfig } from "./config.js";
-import { CARD_TYPES, EXECUTOR_NAMES, STAGES, STATUSES, TequioError, type Stage } from "./types.js";
+import { CARD_TYPES, EXECUTOR_NAMES, STAGES, STATUSES, TequioError, WAITING_REASONS, type Stage } from "./types.js";
 
 export const CARD_FILE_RE = /^(\d+)-[^/]*\.card\.md$/;
 
@@ -31,6 +31,7 @@ const CardFrontmatterSchema = z.object({
   cost_usd: z.number().min(0).default(0),
   turns: z.number().int().min(0).default(0),
   question: z.string().nullable().default(null),
+  waiting_for: z.enum(WAITING_REASONS).nullable().default(null),
   error: z.string().nullable().default(null),
   stages: z
     .partialRecord(
@@ -42,11 +43,24 @@ const CardFrontmatterSchema = z.object({
 });
 export type CardFrontmatter = z.infer<typeof CardFrontmatterSchema>;
 
-/** Frontmatter fields the dispatcher may write. Everything else belongs to the person. */
+/**
+ * Frontmatter fields Tequio may write. `budget` is the person's, but the CLI
+ * (standing in for the board UI) may set it on request. Everything else,
+ * and the body, belongs to the person.
+ */
 export type CardPatch = Partial<
-  Pick<CardFrontmatter, "status" | "stage" | "cost_usd" | "turns" | "question" | "error">
+  Pick<CardFrontmatter, "status" | "stage" | "cost_usd" | "turns" | "question" | "waiting_for" | "error" | "budget">
 >;
-const PATCHABLE: readonly (keyof CardPatch)[] = ["status", "stage", "cost_usd", "turns", "question", "error"];
+const PATCHABLE: readonly (keyof CardPatch)[] = [
+  "status",
+  "stage",
+  "cost_usd",
+  "turns",
+  "question",
+  "waiting_for",
+  "error",
+  "budget",
+];
 
 export interface Card {
   path: string;
@@ -86,6 +100,7 @@ export function readCard(path: string): Card {
 }
 
 type ScalarValue = string | number | boolean | null;
+type FrontmatterValue = ScalarValue | Record<string, ScalarValue | undefined>;
 
 /** A YAML scalar for one line: plain when that reads back unchanged, else double-quoted. */
 export function renderScalar(value: ScalarValue): string {
@@ -101,8 +116,19 @@ export function renderScalar(value: ScalarValue): string {
   return JSON.stringify(value); // a JSON string is a valid YAML double-quoted scalar
 }
 
-/** Length of a scalar at the start of `s`, or -1 if it isn't a one-line scalar. */
+/** A value for one frontmatter line: a scalar, or a one-line flow map like `{ max_turns: 60, max_usd: 5 }`. */
+export function renderValue(value: FrontmatterValue): string {
+  if (value === null || typeof value !== "object") return renderScalar(value);
+  const entries = Object.entries(value).filter(([, v]) => v !== undefined) as [string, ScalarValue][];
+  return entries.length ? `{ ${entries.map(([k, v]) => `${k}: ${renderScalar(v)}`).join(", ")} }` : "{}";
+}
+
+/** Length of a one-line value (scalar or flat flow map) at the start of `s`, or -1 if it isn't one. */
 function scalarLength(s: string): number {
+  if (s.startsWith("{")) {
+    const end = s.indexOf("}");
+    return end !== -1 && !s.slice(1, end).includes("{") ? end + 1 : -1;
+  }
   if (s.startsWith('"')) {
     for (let i = 1; i < s.length; i++) {
       if (s[i] === "\\") i++;
@@ -128,10 +154,10 @@ function scalarLength(s: string): number {
  * Appends the key if it is missing. Returns null when the existing value isn't
  * a one-line scalar, so the caller can fall back to a full rewrite.
  */
-export function setFrontmatterScalar(frontmatter: string, key: string, value: ScalarValue): string | null {
+export function setFrontmatterScalar(frontmatter: string, key: string, value: FrontmatterValue): string | null {
   const lines = frontmatter === "" ? [] : frontmatter.split("\n");
   const index = lines.findIndex((l) => l.startsWith(`${key}:`) && (l.length === key.length + 1 || /\s/.test(l[key.length + 1]!)));
-  const rendered = renderScalar(value);
+  const rendered = renderValue(value);
   if (index === -1) return [...lines, `${key}: ${rendered}`].join("\n");
 
   const line = lines[index]!;
@@ -154,7 +180,7 @@ export function setFrontmatterScalar(frontmatter: string, key: string, value: Sc
   return lines.join("\n");
 }
 
-function applyPatch(frontmatter: string, changes: Record<string, ScalarValue>): string {
+function applyPatch(frontmatter: string, changes: Record<string, FrontmatterValue>): string {
   let text = frontmatter;
   for (const [key, value] of Object.entries(changes)) {
     const next = setFrontmatterScalar(text, key, value);
@@ -178,15 +204,15 @@ function applyPatch(frontmatter: string, changes: Record<string, ScalarValue>): 
 export function updateCard(path: string, patch: CardPatch | ((fm: CardFrontmatter) => CardPatch)): Card {
   const card = readCard(path);
   const requested = typeof patch === "function" ? patch(card.fm) : patch;
-  const changes: Record<string, ScalarValue> = {};
-  for (const key of PATCHABLE) if (key in requested) changes[key] = requested[key] as ScalarValue;
+  const changes: Record<string, FrontmatterValue> = {};
+  for (const key of PATCHABLE) if (key in requested) changes[key] = requested[key] as FrontmatterValue;
   // `id: 0007` reads back as the number 7; store it as a string so it round-trips.
   if (typeof YAML.parse(card.frontmatter)?.id === "number") changes.id = card.fm.id;
 
   const updated = { ...card, frontmatter: applyPatch(card.frontmatter, changes) };
   const check = parseCard(serializeCard(updated), path);
   for (const [key, value] of Object.entries(changes)) {
-    if ((check.fm as Record<string, unknown>)[key] !== value) {
+    if (JSON.stringify((check.fm as Record<string, unknown>)[key]) !== JSON.stringify(value)) {
       throw new TequioError(`${path}: could not update ${key} safely; the card was left unchanged`);
     }
   }
@@ -232,6 +258,7 @@ export function newCardText(opts: { id: string; title: string; type: Card["fm"][
     line("cost_usd: 0"),
     line("turns: 0"),
     line("question: null", "set when the card needs you"),
+    line("waiting_for: null", "plan_approval | answer | budget | verify"),
     line("error: null"),
   ];
   return `---

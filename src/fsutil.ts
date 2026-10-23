@@ -14,7 +14,7 @@ export function atomicWrite(path: string, content: string): void {
   }
 }
 
-function processAlive(pid: number): boolean {
+export function processAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
