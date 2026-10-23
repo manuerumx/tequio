@@ -25,8 +25,17 @@ export class Board {
     return join(this.root, ".claude");
   }
 
+  /** Code cards' git worktrees, one folder per card. */
+  get worktreesDir(): string {
+    return join(this.root, "worktrees");
+  }
+
   runDir(id: string): string {
     return join(this.runsDir, padId(id));
+  }
+
+  worktreeDir(id: string): string {
+    return join(this.worktreesDir, padId(id));
   }
 
   loadConfig(): Config {
@@ -44,8 +53,8 @@ export class Board {
     }
     const files: [string, string][] = [
       [this.configPath, CONFIG_TEMPLATE],
-      // Agent session transcripts and settings live in .claude/; keep them out of git.
-      [join(this.root, ".gitignore"), ".claude/\n"],
+      // Agent session transcripts live in .claude/ and code cards' checkouts in worktrees/; keep both out of git.
+      [join(this.root, ".gitignore"), ".claude/\nworktrees/\n"],
     ];
     for (const [path, content] of files) {
       if (!existsSync(path)) {
@@ -80,11 +89,17 @@ export class Board {
     return padId((ids.length ? Math.max(...ids) : 0) + 1);
   }
 
-  createCard(title: string, type: Card["fm"]["type"], status: "backlog" | "ready", body?: string): { id: string; path: string } {
+  createCard(
+    title: string,
+    type: Card["fm"]["type"],
+    status: "backlog" | "ready",
+    body?: string,
+    repo?: string | null,
+  ): { id: string; path: string } {
     if (!existsSync(this.cardsDir)) throw new TequioError(`No board at ${this.root}. Run \`tequio init\` first.`);
     const id = this.nextId();
     const path = join(this.cardsDir, `${id}-${slugify(title)}.card.md`);
-    writeFileSync(path, newCardText({ id, title, type, status, body }), { flag: "wx" });
+    writeFileSync(path, newCardText({ id, title, type, status, body, repo }), { flag: "wx" });
     return { id, path };
   }
 }

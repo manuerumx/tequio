@@ -2,15 +2,17 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSyn
 import { join } from "node:path";
 import type { Board } from "./board.js";
 import { effectiveBudget, readCard, stageConfigFor, updateCard, type Card, type CardFrontmatter } from "./card.js";
+import { boardBaseDir, branchFor, findAllowedRepo, runSetup, sandboxPaths, type RepoEntry } from "./code.js";
 import type { Config } from "./config.js";
 import type { Executor, StageResult } from "./executors/types.js";
 import { acquireLock } from "./fsutil.js";
+import { branchSummary, commitAll, createWorktree, currentBranch, git, headSha, repoInfo, restoreTo, worktreeChanges } from "./git.js";
 import { JsonlLog } from "./log.js";
 import { appendProgress, ensureProgress, readProgress, type ProgressEntry } from "./progress.js";
 import { STAGE_DEFINITIONS } from "./stages/definitions.js";
 import { toJsonSchema, type StageEnvelope, type VerifyEnvelope } from "./stages/envelope.js";
 import { NOTE_HEADINGS, resumeMessages, systemPromptFor, userPromptFor } from "./stages/prompts.js";
-import { freshState, loadState, saveState, type RunState, type Step } from "./state.js";
+import { freshState, loadState, saveState, type CodeWorkspace, type RunState, type Step } from "./state.js";
 import { TequioError, type ExecutorName, type Stage, type Status, type WaitingReason } from "./types.js";
 
 export interface StageStart {
@@ -93,8 +95,8 @@ export async function runCard(deps: RunnerDeps, id: string, opts: { signal?: Abo
   const initial = readCard(cardPath);
   const cardId = initial.fm.id;
 
-  if (initial.fm.type !== "research") {
-    throw new TequioError(`Card ${cardId} is a ${initial.fm.type} card; only research cards run before Milestone 4.`);
+  if (initial.fm.type !== "research" && initial.fm.type !== "code") {
+    throw new TequioError(`Card ${cardId} is a ${initial.fm.type} card; browser cards arrive in Milestone 5.`);
   }
   if (initial.fm.status !== "ready" && initial.fm.status !== "in_progress") {
     throw new TequioError(`Card ${cardId} is ${initial.fm.status}; only ready or in-progress cards can run.`);
@@ -126,6 +128,92 @@ export async function runCard(deps: RunnerDeps, id: string, opts: { signal?: Abo
     updateCard(cardPath, { status: "waiting", waiting_for: reason, question });
   const fail = (error: string) => updateCard(cardPath, { status: "failed", waiting_for: null, error });
 
+  const failStep = (step: Step, text: string, detail?: string) => {
+    state = { ...state, next: null, current: null, pending: { kind: "failed", step } };
+    save();
+    progress({ stage: step.stage, attempt: step.attempt, outcome: "failed", summary: detail ? `${text}\n\n${detail}` : text });
+    fail(text);
+  };
+  const waitForBranch = (step: Step, ws: CodeWorkspace, found: string | null, sessionId: string | undefined) => {
+    const question = `The worktree left branch ${ws.branch} (it is on ${found ?? "a detached HEAD"}). Put it back with \`git -C ${ws.worktree} switch ${ws.branch}\`, then answer to continue.`;
+    state = { ...state, next: null, current: null, pending: { kind: "answer", stage: step.stage, attempt: step.attempt, sessionId, question, reason: "branch" } };
+    save();
+    progress({ stage: step.stage, attempt: step.attempt, outcome: "waiting", summary: question });
+    wait("answer", question);
+  };
+
+  /**
+   * A code card's worktree, created on first use: the repo must be on
+   * repos.allow, the setup command must have run, and the worktree must be on
+   * the card's branch. Returns null after recording why the card stopped.
+   */
+  async function prepareCode(step: Step, fm: CardFrontmatter): Promise<{ ws: CodeWorkspace; entry: RepoEntry } | null> {
+    if (!fm.repo) {
+      failStep(step, "Code cards need a repo: set repo on the card to one listed under repos.allow in config.yaml.");
+      return null;
+    }
+    const entry = findAllowedRepo(config, boardBaseDir(board), fm.repo);
+    if (!entry) {
+      failStep(step, `Repo ${fm.repo} is not on repos.allow in config.yaml, so this card can't use it.`);
+      return null;
+    }
+    if (!state.code) {
+      const info = repoInfo(entry.path);
+      if ("problem" in info) {
+        failStep(step, `Can't use repo ${fm.repo}: ${info.problem}.`);
+        return null;
+      }
+      const worktree = board.worktreeDir(cardId);
+      if (existsSync(worktree)) {
+        failStep(step, `${worktree} already exists. Move it away, then retry.`);
+        return null;
+      }
+      const branch = branchFor(fm);
+      try {
+        mkdirSync(board.worktreesDir, { recursive: true });
+        createWorktree(info.root, worktree, branch, info.head);
+      } catch (err) {
+        failStep(step, `Couldn't create the worktree: ${(err as Error).message}`);
+        return null;
+      }
+      state.code = { repo: info.root, gitCommonDir: info.commonDir, branch, base: info.head, worktree, setupDone: false, setupPaths: [] };
+      save();
+      progress({ stage: "run", outcome: "worktree", summary: `Created branch ${branch} from ${info.head.slice(0, 12)} in ${info.root}, checked out at ${worktree}.` });
+    }
+    const ws = state.code;
+    if (!existsSync(ws.worktree)) {
+      failStep(step, `The worktree ${ws.worktree} is missing. Reset the card to start over.`);
+      return null;
+    }
+    if (!ws.setupDone) {
+      if (entry.setup) {
+        progress({ stage: "run", outcome: "setup", summary: `Running the repo's setup command: ${entry.setup}` });
+        const setup = await runSetup({ command: entry.setup, cwd: ws.worktree, logPath: join(runDir, "logs", "setup.log"), signal });
+        if (setup.aborted) return null; // paused; the step runs again, setup included, next time
+        if (!setup.ok) {
+          const how = setup.timedOut ? "timed out" : `exited with ${setup.exitCode ?? "a signal"}`;
+          failStep(step, `Setup (${entry.setup}) ${how}. See logs/setup.log; Retry runs it again.`, setup.tail);
+          return null;
+        }
+        const left = worktreeChanges(ws.worktree);
+        ws.setupPaths = left.untracked;
+        const notes = [
+          ...(left.untracked.length ? [`It left files git doesn't ignore, which Tequio will not commit: ${left.untracked.join(", ")}.`] : []),
+          ...(left.changed.length ? [`It changed tracked files, which will be committed with the change: ${left.changed.join(", ")}.`] : []),
+        ];
+        progress({ stage: "run", outcome: "setup", summary: `Setup finished.${notes.length ? ` ${notes.join(" ")}` : ""}` });
+      }
+      ws.setupDone = true;
+      save();
+    }
+    const on = currentBranch(ws.worktree);
+    if (on !== ws.branch) {
+      waitForBranch(step, ws, on, step.resume?.sessionId);
+      return null;
+    }
+    return { ws, entry };
+  }
+
   const cancelFile = cancelRequestPath(runDir);
   const cancelled = (step: Step) => {
     rmSync(cancelFile, { force: true });
@@ -154,6 +242,10 @@ export async function runCard(deps: RunnerDeps, id: string, opts: { signal?: Abo
       return;
     }
 
+    const code = card.fm.type === "code" ? await prepareCode(step, card.fm) : null;
+    if (card.fm.type === "code" && !code) return;
+    if (existsSync(cancelFile)) return cancelled(step); // setup can take a while
+
     const stageConfig = stageConfigFor(config, card.fm, stage);
     const executor = deps.getExecutor(stageConfig.executor);
     const resume = step.resume && executor.supportsResume ? step.resume : undefined;
@@ -165,8 +257,13 @@ export async function runCard(deps: RunnerDeps, id: string, opts: { signal?: Abo
       .map((s) => ({ stage: s, file: join(runDir, STAGE_DEFINITIONS[s].outputFile) }))
       .filter((p) => existsSync(p.file))
       .map((p) => ({ stage: p.stage, content: readFileSync(p.file, "utf8") }));
-    const writableDirs = def.scratchDir ? [join(runDir, def.scratchDir)] : [];
+    const capabilities = def.capabilities(card.fm.type);
+    const writableDirs = code
+      ? capabilities.includes("write_files") ? [code.ws.worktree] : []
+      : def.scratchDir ? [join(runDir, def.scratchDir)] : [];
     for (const dir of writableDirs) mkdirSync(dir, { recursive: true });
+    // Verify must not change the branch: remember where it starts and put the worktree back afterwards.
+    const verifyHead = code && stage === "verify" ? headSha(code.ws.worktree) : null;
 
     const log = new JsonlLog(join(runDir, "logs", `${stage}.jsonl`));
     log.write({
@@ -195,11 +292,13 @@ export async function runCard(deps: RunnerDeps, id: string, opts: { signal?: Abo
         cardId,
         stage,
         attempt,
-        workDir: runDir,
+        workDir: code ? code.ws.worktree : runDir,
+        readableDirs: code ? [runDir] : [],
         writableDirs,
-        capabilities: def.capabilities(card.fm.type),
+        ...(code && capabilities.includes("bash") ? { sandbox: sandboxPaths(board, code.ws.gitCommonDir) } : {}),
+        capabilities,
         model: stageConfig.model,
-        systemPrompt: systemPromptFor(stage),
+        systemPrompt: systemPromptFor(stage, card.fm.type),
         prompt: userPromptFor(stage, {
           fm: card.fm,
           body: card.body,
@@ -207,6 +306,17 @@ export async function runCard(deps: RunnerDeps, id: string, opts: { signal?: Abo
           priorOutputs,
           notes: step.notes,
           attempt,
+          ...(code ? {
+            code: {
+              repo: code.ws.repo,
+              branch: code.ws.branch,
+              base: code.ws.base,
+              worktree: code.ws.worktree,
+              runDir,
+              test: code.entry.test,
+              ...(stage === "verify" ? { changes: git(code.ws.worktree, ["diff", "--stat", code.ws.base, "HEAD"]) || "(no changes)" } : {}),
+            },
+          } : {}),
         }),
         resume: resume && { ...resume, priorCostUsd: state.sessions[resume.sessionId]?.costUsd ?? 0 },
         outputSchema: toJsonSchema(def.schema),
@@ -226,6 +336,15 @@ export async function runCard(deps: RunnerDeps, id: string, opts: { signal?: Abo
     } finally {
       clearInterval(poll);
       signal.removeEventListener("abort", onPause);
+    }
+    if (code && verifyHead && currentBranch(code.ws.worktree) === code.ws.branch) {
+      try {
+        if (restoreTo(code.ws.worktree, verifyHead, code.ws.setupPaths).changed) {
+          progress({ stage, attempt, outcome: "restored", summary: "Verify left changes in the worktree; Tequio put it back to the implemented commit." });
+        }
+      } catch (err) {
+        result = { ...result, outcome: "error", errors: [`Couldn't restore the worktree after Verify: ${(err as Error).message}`] };
+      }
     }
 
     log.write({
@@ -286,6 +405,25 @@ export async function runCard(deps: RunnerDeps, id: string, opts: { signal?: Abo
     }
     state = { ...state, current: null };
 
+    if (code) {
+      const on = currentBranch(code.ws.worktree);
+      if (on !== code.ws.branch) {
+        report("needs_input");
+        waitForBranch(step, code.ws, on, sessionId);
+        return;
+      }
+    }
+    if (result.outcome === "blocked") {
+      const b = result.blocked ?? { command: "(not recorded)", reason: result.errors.join("; ") };
+      const question = `Stopped before an outward action: \`${b.command}\` (${b.reason}). Tequio never runs these. Answer to let the agent continue without it, or cancel the card.`;
+      state.pending = { kind: "answer", stage, attempt, sessionId, question, reason: "blocked", stopped: `${b.command} (${b.reason})` };
+      save();
+      stageProgress("blocked", question);
+      wait("answer", question);
+      report("blocked");
+      return;
+    }
+
     if (result.outcome === "turns_exhausted" || result.outcome === "budget_exhausted") {
       if (result.partialText) writeFileSync(join(runDir, `${stage}.partial.md`), result.partialText);
       const text = `Budget reached during ${stage}: ${budgetLine(card)}. Raise the card's budget to continue.`;
@@ -319,7 +457,7 @@ export async function runCard(deps: RunnerDeps, id: string, opts: { signal?: Abo
 
     if (envelope.status === "needs_input") {
       const question = envelope.question?.trim() || `The ${stage} stage needs input but did not say what.`;
-      state.pending = { kind: "answer", stage, attempt, sessionId, question };
+      state.pending = { kind: "answer", stage, attempt, sessionId, question, reason: "question" };
       save();
       stageProgress("needs input", `${envelope.summary}\n\nQuestion: ${question}`);
       wait("answer", question);
@@ -327,13 +465,35 @@ export async function runCard(deps: RunnerDeps, id: string, opts: { signal?: Abo
       return;
     }
 
+    if (code && stage === "verify" && !(envelope as VerifyEnvelope).tests?.length) {
+      failWith("verify did not report the tests it ran; code cards must list them in tests. Retry runs Verify again.", "invalid_output");
+      return;
+    }
+    let output = envelope.output_markdown;
+    let summary = envelope.summary;
+    if (code && stage === "implement") {
+      let commit: string | null;
+      try {
+        commit = commitAll(code.ws.worktree, `${cardId}: ${card.fm.title} (implement attempt ${attempt})\n\nTequio-Card: ${cardId}`, code.ws.setupPaths);
+        writeFileSync(join(runDir, "branch.md"), branchSummary(code.ws.worktree, { branch: code.ws.branch, base: code.ws.base, repo: code.ws.repo }));
+      } catch (err) {
+        failWith(`Couldn't commit the change: ${(err as Error).message}`, "error");
+        return;
+      }
+      const line = commit
+        ? `Committed ${commit.slice(0, 12)} to branch ${code.ws.branch}.`
+        : `Nothing changed in the worktree, so there was nothing to commit to ${code.ws.branch}.`;
+      output = `${output.trimEnd()}\n\n---\n\n${line} The commits and diff are in branch.md.\n`;
+      summary = `${summary.trimEnd()}\n\n${line}`;
+    }
+
     const outPath = join(runDir, def.outputFile);
     const backup = join(runDir, def.outputFile.replace(/\.md$/, `.attempt-${attempt - 1}.md`));
     if (attempt > 1 && existsSync(outPath) && !existsSync(backup)) copyFileSync(outPath, backup);
-    writeFileSync(outPath, envelope.output_markdown.endsWith("\n") ? envelope.output_markdown : `${envelope.output_markdown}\n`);
+    writeFileSync(outPath, output.endsWith("\n") ? output : `${output}\n`);
 
     const verdict = stage === "verify" ? (envelope as VerifyEnvelope).verdict : undefined;
-    stageProgress(verdict === "fail" ? "verify failed" : "done", envelope.summary);
+    stageProgress(verdict === "fail" ? "verify failed" : "done", summary);
     report(verdict === "fail" ? "verify_failed" : "completed");
 
     if (stage === "research") {

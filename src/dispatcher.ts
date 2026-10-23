@@ -19,7 +19,7 @@ export function findWork(deps: Pick<RunnerDeps, "board" | "config" | "now">, onE
   for (const { id, path } of deps.board.cardFiles()) {
     try {
       let { fm } = readCard(path);
-      if (fm.type !== "research") continue;
+      if (fm.type !== "research" && fm.type !== "code") continue; // browser cards arrive in Milestone 5
       if (fm.status === "waiting" && fm.waiting_for === "budget" && resumeIfBudgetRaised(deps, id)) {
         fm = readCard(path).fm;
       }

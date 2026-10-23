@@ -31,6 +31,10 @@ const PendingSchema = z.discriminatedUnion("kind", [
     attempt: z.number().int(),
     sessionId: z.string().optional(),
     question: z.string(),
+    /** question: the agent asked. blocked: Tequio stopped an outward action. branch: the worktree left its branch. */
+    reason: z.enum(["question", "blocked", "branch"]).default("question"),
+    /** For "blocked": the command that was stopped and why, for the resumed session. */
+    stopped: z.string().optional(),
   }),
   // `then` is the step to run once the budget allows it.
   z.object({ kind: z.literal("budget"), budgetAtStop: BudgetSchema, then: StepSchema }),
@@ -39,6 +43,22 @@ const PendingSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("failed"), step: StepSchema }),
 ]);
 export type Pending = z.infer<typeof PendingSchema>;
+
+/** A code card's git worktree, created when the card is picked up. */
+const CodeWorkspaceSchema = z.object({
+  /** The repo's main working tree. */
+  repo: z.string(),
+  /** Its shared .git directory. */
+  gitCommonDir: z.string(),
+  branch: z.string(),
+  /** The commit the branch started from. */
+  base: z.string(),
+  worktree: z.string(),
+  setupDone: z.boolean(),
+  /** Untracked paths the setup command left (e.g. node_modules/ in a repo that doesn't ignore it); never committed. */
+  setupPaths: z.array(z.string()).default([]),
+});
+export type CodeWorkspace = z.infer<typeof CodeWorkspaceSchema>;
 
 const RunStateSchema = z.object({
   version: z.literal(1),
@@ -56,6 +76,7 @@ const RunStateSchema = z.object({
   feedback: z.array(
     z.object({ kind: z.enum(["revise", "answer", "send_back"]), stage: z.enum(STAGES), text: z.string(), at: z.string() }),
   ),
+  code: CodeWorkspaceSchema.optional(),
 });
 export type RunState = z.infer<typeof RunStateSchema>;
 

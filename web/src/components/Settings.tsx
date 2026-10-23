@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { CardView } from "../../../src/shared/api-types";
+import type { CardView, RepoOption } from "../../../src/shared/api-types";
 import { api } from "../api";
 import { usd } from "../format";
 import type { Notify } from "./ActionPanel";
@@ -44,6 +44,29 @@ export function BudgetEditor({ card, notify, submitLabel = "Save budget" }: { ca
         {submitLabel}
       </button>
     </form>
+  );
+}
+
+/** A code card's repo, while it can still change (Backlog or Ready). */
+export function RepoPicker({ card, repos, notify }: { card: CardView; repos: RepoOption[]; notify: Notify }) {
+  const listed = repos.some((r) => r.label === card.repo);
+  return (
+    <label className="repo-picker">
+      Repo
+      <select
+        value={listed ? (card.repo ?? "") : ""}
+        onChange={(e) =>
+          api.settings(card.id, { repo: e.target.value }).then((r) => notify(r.message, "ok"), (err: Error) => notify(err.message, "error"))
+        }
+      >
+        {!listed && <option value="">{card.repo ? `${card.repo} (not on repos.allow)` : "Choose a repo"}</option>}
+        {repos.map((r) => (
+          <option key={r.label} value={r.label}>
+            {r.label}
+          </option>
+        ))}
+      </select>
+    </label>
   );
 }
 

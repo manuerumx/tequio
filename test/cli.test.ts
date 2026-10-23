@@ -1,5 +1,5 @@
-import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -49,6 +49,31 @@ describe("tequio CLI (fake executor)", () => {
     expect(existsSync(join(board, "runs", "0001"))).toBe(false);
     expect(readdirSync(join(board, "runs")).some((d) => d.startsWith("0001.reset-"))).toBe(true);
   }, 30_000);
+
+  it("runs a code card in an allowed repo to a local branch", () => {
+    const repo = tempDir("tequio-repo-");
+    const git = (...args: string[]) => execFileSync("git", ["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { cwd: repo, encoding: "utf8" });
+    git("init", "-q", "-b", "main");
+    writeFileSync(join(repo, "README.md"), "# demo\n");
+    git("add", "-A");
+    git("-c", "user.name=T", "-c", "user.email=t@localhost", "commit", "-q", "-m", "init");
+
+    const board = join(tempDir(), ".board");
+    tequio(board, "init");
+    expect(tequio(board, "new", "Fix", "it", "--type", "code", "--repo", repo)).toMatchObject({ code: 1, err: expect.stringMatching(/not on repos\.allow/) });
+    const config = join(board, "config.yaml");
+    writeFileSync(config, readFileSync(config, "utf8").replace("allow: []", `allow: [${JSON.stringify(repo)}]`));
+    expect(tequio(board, "new", "Fix", "it", "--type", "code").err).toMatch(/needs --repo/);
+    expect(tequio(board, "new", "Fix", "it", "--type", "code", "--repo", repo, "--ready").out).toContain("Created 0001");
+    expect(tequio(board, "show", "1").out).toContain(`type:    code (repo ${repo})`);
+
+    const card = join(board, "cards", readdirSync(join(board, "cards"))[0]!);
+    writeFileSync(card, readFileSync(card, "utf8").replace("gate_plan: null", "gate_plan: false"));
+    expect(tequio(board, "run", "1", "--executor", "fake").out).toContain("Card 0001: review");
+    expect(tequio(board, "show", "1").out).toContain("branch:  tequio/0001-fix-it (from ");
+    expect(tequio(board, "approve", "1").out).toContain("Card 0001 is done. Branch tequio/0001-fix-it is ready to merge.");
+    expect(git("branch", "--list", "tequio/*").trim()).toBe("tequio/0001-fix-it");
+  });
 
   it("prints usage errors without a stack trace", () => {
     const board = join(tempDir(), ".board");

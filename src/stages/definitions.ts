@@ -10,7 +10,7 @@ export interface StageDefinition {
   /** Earlier stage outputs included in the prompt, in order. */
   inputs: Stage[];
   schema: z.ZodType;
-  /** Subdirectory of the run folder the stage may write scratch files to, if any. */
+  /** Subdirectory of the run folder the stage may write scratch files to (not for code cards, which write their worktree). */
   scratchDir?: string;
   capabilities(type: CardType): Capability[];
 }
@@ -48,8 +48,9 @@ export const STAGE_DEFINITIONS: Record<Stage, StageDefinition> = {
     schema: StageEnvelopeSchema,
     scratchDir: "work",
     capabilities: (type) => {
+      // Code changes come from the worktree and the plan; the shell has no network either.
+      if (type === "code") return ["read_files", "write_files", "bash"];
       const caps: Capability[] = ["read_files", "write_files", "web_search", "web_fetch"];
-      if (type === "code") caps.push("bash");
       if (type === "browse" || type === "mixed") caps.push("browser");
       return caps;
     },

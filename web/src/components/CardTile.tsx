@@ -1,6 +1,6 @@
 import { useDraggable } from "@dnd-kit/core";
 import type { CardView } from "../../../src/shared/api-types";
-import { budgetUsed, needsYouLabel, usd } from "../format";
+import { budgetUsed, needsYouLabel, repoName, usd } from "../format";
 
 export function CardTile({ card, selected, onOpen }: { card: CardView; selected: boolean; onOpen: (id: string) => void }) {
   const draggable = card.status === "backlog" || card.status === "ready";
@@ -35,6 +35,12 @@ export function CardTile({ card, selected, onOpen }: { card: CardView; selected:
           {card.running && <span className="running" title="Running now" aria-label="Running now" />}
         </span>
         <span className="tile__title">{card.title}</span>
+        {card.repo && (
+          <span className="tile__repo" title={card.branch ? `${card.repo} · ${card.branch}` : card.repo}>
+            {repoName(card.repo)}
+            {card.branch ? ` · ${card.branch}` : ""}
+          </span>
+        )}
         {badge && <span className="badge badge--attention">{badge}</span>}
         {card.status === "failed" && card.error && <span className="tile__error">{card.error}</span>}
         <span className="tile__spend" title={`${card.turns}/${card.budget.maxTurns} turns`}>

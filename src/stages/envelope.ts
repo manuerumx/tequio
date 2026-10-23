@@ -28,6 +28,16 @@ export const VerifyEnvelopeSchema = StageEnvelopeSchema.extend({
       }),
     )
     .describe("One entry per acceptance criterion on the card"),
+  tests: z
+    .array(
+      z.object({
+        command: z.string().describe("The exact command you ran"),
+        exit_code: z.number().int().nullable().describe("Its exit code, or null if it could not run"),
+        summary: z.string().describe("Passed/failed counts and any failures, or why it could not run"),
+      }),
+    )
+    .optional()
+    .describe("Code cards: every test command you ran, in order. Required for code cards."),
 });
 export type VerifyEnvelope = z.infer<typeof VerifyEnvelopeSchema>;
 

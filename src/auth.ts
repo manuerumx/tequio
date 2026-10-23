@@ -35,6 +35,16 @@ export function loadApiKey(opts: { parentEnv?: NodeJS.ProcessEnv; envFiles?: str
 /** Variables passed through from the parent process; everything else is dropped. */
 const PASSTHROUGH = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "TERM"] as const;
 
+/** The parent's PATH, HOME, locale and the like, and nothing else: no keys, tokens or cloud settings. */
+export function passthroughEnv(parent: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const name of PASSTHROUGH) {
+    const value = parent[name];
+    if (value !== undefined) env[name] = value;
+  }
+  return env;
+}
+
 /**
  * The complete environment for an agent session. The SDK replaces the child's
  * environment with this, so credentials that outrank ANTHROPIC_API_KEY
@@ -48,16 +58,13 @@ export function buildAgentEnv(opts: {
   parentEnv?: NodeJS.ProcessEnv;
   clientApp?: string;
 }): Record<string, string> {
-  const parent = opts.parentEnv ?? process.env;
-  const env: Record<string, string> = {};
-  for (const name of PASSTHROUGH) {
-    const value = parent[name];
-    if (value !== undefined) env[name] = value;
-  }
+  const env = passthroughEnv(opts.parentEnv ?? process.env);
   env.ANTHROPIC_API_KEY = opts.apiKey;
   env.CLAUDE_CONFIG_DIR = opts.agentConfigDir;
   env.CLAUDE_AGENT_SDK_CLIENT_APP = opts.clientApp ?? "tequio/0.1.0";
   // Bundled skills and workflows otherwise still load (and fill the context) with settingSources: [].
   env.CLAUDE_CODE_DISABLE_BUNDLED_SKILLS = "1";
+  // Bash commands, hooks and other subprocesses get the environment without credentials (the key above included).
+  env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB = "1";
   return env;
 }

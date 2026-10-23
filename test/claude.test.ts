@@ -5,9 +5,11 @@ import { describe, expect, it } from "vitest";
 import {
   allowRulesFor,
   buildQueryOptions,
+  checkBashCall,
   checkToolCall,
   ClaudeExecutor,
   mapResult,
+  sandboxFor,
   toolsFor,
   type ToolPolicy,
 } from "../src/executors/claude.js";
@@ -43,7 +45,7 @@ describe("tool mapping", () => {
   });
 
   it("scopes file rules to absolute paths instead of approving tools globally", () => {
-    const rules = allowRulesFor(["Read", "Glob", "Grep", "Write", "Edit", "WebFetch"], "/b/runs/0007", ["/b/runs/0007/work"]);
+    const rules = allowRulesFor(["Read", "Glob", "Grep", "Write", "Edit", "WebFetch"], ["/b/runs/0007"], ["/b/runs/0007/work"]);
     expect(rules).toEqual(["Read(//b/runs/0007/**)", "Edit(//b/runs/0007/work/**)", "WebFetch"]);
   });
 });
@@ -235,6 +237,7 @@ describe("ClaudeExecutor with a scripted SDK stream", () => {
       CLAUDE_CONFIG_DIR: "/b/.claude",
       CLAUDE_AGENT_SDK_CLIENT_APP: "tequio/0.1.0",
       CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: "1",
+      CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1",
     });
   });
 
@@ -311,5 +314,124 @@ describe("ClaudeExecutor resume", () => {
     const res = mapResult(result({ subtype: "error_during_execution", errors: ["aborted"], structured_output: undefined }), { aborted: true });
     expect(res).toMatchObject({ outcome: "cancelled", costUsd: 0.4321 });
     expect(mapResult(result({}), { aborted: true }).outcome).toBe("completed");
+  });
+});
+
+describe("code stages", () => {
+  const sandbox = { denyRead: ["/Users/x/.ssh", "/b/.claude"], denyWrite: ["/repo/.git/refs", "/repo/.git/packed-refs"] };
+  const codeRequest = (worktree: string, runDir: string, over: Partial<StageRequest> = {}) =>
+    request(worktree, {
+      readableDirs: [runDir],
+      writableDirs: [worktree],
+      capabilities: ["read_files", "write_files", "bash"],
+      sandbox,
+      ...over,
+    });
+  const hookBase = (cwd: string) => ({ session_id: "s", transcript_path: "t", cwd, hook_event_name: "PreToolUse" as const, tool_use_id: "u" });
+  const signal = { signal: new AbortController().signal };
+
+  it("runs Bash in a fail-closed sandbox with no network", () => {
+    const worktree = tempDir();
+    const runDir = tempDir();
+    const options = buildQueryOptions(codeRequest(worktree, runDir), { env: ENV, abortController: new AbortController() });
+    expect(options.sandbox).toEqual({
+      enabled: true,
+      failIfUnavailable: true,
+      allowUnsandboxedCommands: false,
+      autoAllowBashIfSandboxed: true,
+      network: { allowedDomains: [], allowLocalBinding: true },
+      filesystem: sandbox,
+    });
+    expect(options.sandbox).toEqual(sandboxFor(sandbox));
+    expect(options).toMatchObject({
+      cwd: worktree,
+      tools: ["Read", "Glob", "Grep", "Write", "Edit", "Bash"],
+      allowedTools: [`Read(/${worktree}/**)`, `Read(/${runDir}/**)`, `Edit(/${worktree}/**)`, "Bash"],
+      permissionMode: "dontAsk",
+      settingSources: [],
+    });
+  });
+
+  it("refuses Bash without a sandbox, and adds none without Bash", () => {
+    const dir = tempDir();
+    expect(() =>
+      buildQueryOptions(request(dir, { capabilities: ["read_files", "bash"] }), { env: ENV, abortController: new AbortController() }),
+    ).toThrow(/Bash but no sandbox/);
+    expect(buildQueryOptions(request(dir), { env: ENV, abortController: new AbortController() })).not.toHaveProperty("sandbox");
+  });
+
+  it("lets file tools read the run folder but write only the worktree", async () => {
+    const worktree = tempDir();
+    const runDir = tempDir();
+    const options = buildQueryOptions(codeRequest(worktree, runDir), { env: ENV, abortController: new AbortController() });
+    const hook = options.hooks!.PreToolUse![0]!.hooks[0]!;
+    const call = (tool_name: string, tool_input: Record<string, unknown>) => hook({ ...hookBase(worktree), tool_name, tool_input }, "u", signal);
+    expect(await call("Read", { file_path: join(runDir, "plan.md") })).toEqual({});
+    expect(await call("Write", { file_path: join(worktree, "src/a.ts"), content: "x" })).toEqual({});
+    expect(await call("Write", { file_path: join(runDir, "result.md"), content: "x" })).toMatchObject({
+      hookSpecificOutput: { permissionDecision: "deny" },
+    });
+  });
+
+  it("stops the stage on a stop-list command and lets ordinary ones through", async () => {
+    const worktree = tempDir();
+    const blocked: unknown[] = [];
+    const options = buildQueryOptions(codeRequest(worktree, tempDir()), {
+      env: ENV,
+      abortController: new AbortController(),
+      onBlocked: (a) => blocked.push(a),
+    });
+    const hook = options.hooks!.PreToolUse![0]!.hooks[0]!;
+    const bash = (tool_input: Record<string, unknown>) => hook({ ...hookBase(worktree), tool_name: "Bash", tool_input }, "u", signal);
+    expect(await bash({ command: "npm test" })).toEqual({});
+    expect(await bash({ command: "git push origin HEAD" })).toMatchObject({
+      continue: false,
+      hookSpecificOutput: { permissionDecision: "deny" },
+    });
+    expect(blocked).toEqual([{ command: "git push origin HEAD", reason: "git push sends commits to a remote" }]);
+  });
+
+  it("denies dangerouslyDisableSandbox without stopping the card", () => {
+    const policy: ToolPolicy = { cwd: "/w", tools: ["Bash"], readRoots: ["/w"], writeRoots: ["/w"] };
+    expect(checkBashCall({ command: "npm test", dangerouslyDisableSandbox: true }, policy)).toEqual({
+      deny: expect.stringMatching(/sandbox can't be turned off/),
+    });
+  });
+
+  it("reports a stopped command as blocked, with the spend of the call", () => {
+    const action = { command: "git push", reason: "git push sends commits to a remote" };
+    expect(mapResult(result({}), { blocked: action })).toMatchObject({ outcome: "blocked", blocked: action, costUsd: 0.4321 });
+    expect(mapResult(undefined, { blocked: action }).outcome).toBe("blocked");
+  });
+
+  it("ends the session when the hook stopped it, even if the SDK carries on", async () => {
+    const worktree = tempDir();
+    const init = { type: "system", subtype: "init", session_id: "sess-9", apiKeySource: "ANTHROPIC_API_KEY", tools: [], model: "m" };
+    const say = (text: string) => ({ type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "text", text }] } });
+    let afterStop = 0;
+    let controller: AbortController | undefined;
+    const fn = ((params: { options: { abortController: AbortController; hooks: { PreToolUse: { hooks: ((...a: unknown[]) => Promise<unknown>)[] }[] } } }) => {
+      controller = params.options.abortController;
+      async function* gen() {
+        yield init;
+        yield say("pushing");
+        // What the SDK does before running a tool: ask the PreToolUse hook.
+        await params.options.hooks.PreToolUse[0]!.hooks[0]!(
+          { ...hookBase(worktree), tool_name: "Bash", tool_input: { command: "git push" } },
+          "u",
+          signal,
+        );
+        afterStop++;
+        yield say("trying something else");
+        afterStop++;
+        yield say("should never be read");
+      }
+      return Object.assign(gen(), { close: () => {} });
+    }) as unknown as ConstructorParameters<typeof ClaudeExecutor>[0]["queryFn"];
+    const exec = new ClaudeExecutor({ apiKey: "sk-test", agentConfigDir: "/b/.claude", queryFn: fn, parentEnv: {} });
+    const res = await exec.runStage(codeRequest(worktree, tempDir()));
+    expect(res).toMatchObject({ outcome: "blocked", sessionId: "sess-9", blocked: { command: "git push" } });
+    expect(afterStop).toBe(1);
+    expect(controller!.signal.aborted).toBe(true);
   });
 });

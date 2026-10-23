@@ -13,11 +13,14 @@ import {
   retry,
   revise,
   sendBack,
+  checkRepo,
   setBudget,
   setGatePlan,
+  setRepo,
   type ActionContext,
 } from "../actions.js";
 import type { Board } from "../board.js";
+import { allowedRepos, boardBaseDir } from "../code.js";
 import { readCard, writeCardBody } from "../card.js";
 import type { Config } from "../config.js";
 import type { ActionName, BoardEvent, BoardResponse, Stage } from "../shared/api-types.js";
@@ -45,6 +48,8 @@ const CreateSchema = z.object({
   title: z.string().trim().min(1).max(200),
   body: z.string().max(200_000).optional(),
   ready: z.boolean().optional(),
+  type: z.enum(["research", "code"]).optional(),
+  repo: z.string().trim().min(1).max(1000).optional(),
 });
 const BodySchema = z.object({ body: z.string().max(200_000), baseHash: z.string() });
 const MoveSchema = z.object({ to: z.enum(["ready", "backlog"]) });
@@ -52,6 +57,7 @@ const TextSchema = z.object({ text: z.string().trim().max(20_000).optional() });
 const SettingsSchema = z.object({
   gatePlan: z.boolean().nullable().optional(),
   budget: z.object({ maxTurns: z.number().int().positive().optional(), maxUsd: z.number().positive().optional() }).optional(),
+  repo: z.string().trim().min(1).max(1000).optional(),
 });
 const STAGE_RE = /^(research|plan|implement|verify)$/;
 
@@ -92,13 +98,21 @@ export function createApp(opts: AppOptions): Hono {
       .map(({ path }) => readCardSafe(path))
       .filter((card) => card !== null)
       .map((card) => cardView(board, config, card));
-    const res: BoardResponse = { root: board.root, cards, vault: config.notes.vault, defaultGatePlan: config.gates.plan };
+    const repos = allowedRepos(config, boardBaseDir(board)).map((r) => ({ label: r.label, path: r.path, test: r.test }));
+    const res: BoardResponse = { root: board.root, cards, vault: config.notes.vault, defaultGatePlan: config.gates.plan, repos };
     return c.json(res);
   });
 
   app.post("/api/cards", async (c) => {
     const input = await json(c, CreateSchema);
-    const created = board.createCard(input.title, "research", input.ready ? "ready" : "backlog", input.body);
+    const type = input.type ?? "research";
+    if (type === "code") {
+      if (!input.repo) throw new TequioError("A code card needs a repo.");
+      checkRepo(ctx(), input.repo);
+    } else if (input.repo) {
+      throw new TequioError("Only code cards have a repo.");
+    }
+    const created = board.createCard(input.title, type, input.ready ? "ready" : "backlog", input.body, input.repo ?? null);
     changed();
     return c.json(view(created.id), 201);
   });
@@ -150,6 +164,7 @@ export function createApp(opts: AppOptions): Hono {
     const id = c.req.param("id");
     const input = await json(c, SettingsSchema);
     const messages: string[] = [];
+    if (input.repo !== undefined) messages.push(setRepo(ctx(), id, input.repo));
     if (input.gatePlan !== undefined) messages.push(setGatePlan(ctx(), id, input.gatePlan));
     if (input.budget && (input.budget.maxTurns !== undefined || input.budget.maxUsd !== undefined)) {
       messages.push(setBudget(ctx(), id, { turns: input.budget.maxTurns, usd: input.budget.maxUsd }));

@@ -132,11 +132,19 @@ export function App() {
       <div className="workspace">
         <Board cards={list} selectedId={selected} onOpen={open} onMove={onMove} />
         {selected && (
-          <Drawer id={selected} refreshKey={refreshKey} defaultGatePlan={board?.defaultGatePlan ?? true} onClose={() => open(null)} notify={notify} />
+          <Drawer
+            id={selected}
+            refreshKey={refreshKey}
+            defaultGatePlan={board?.defaultGatePlan ?? true}
+            repos={board?.repos ?? []}
+            onClose={() => open(null)}
+            notify={notify}
+          />
         )}
       </div>
       <NewCardDialog
         open={creating}
+        repos={board?.repos ?? []}
         onClose={() => setCreating(false)}
         onCreated={(id) => {
           setCreating(false);

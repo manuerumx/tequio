@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CardView } from "../../src/shared/api-types";
 import { ActionPanel } from "../src/components/ActionPanel";
 import { CardTile } from "../src/components/CardTile";
+import { NewCardDialog } from "../src/components/NewCardDialog";
 import { canDrop, needsYouLabel } from "../src/format";
 
 function card(over: Partial<CardView> = {}): CardView {
@@ -25,6 +26,9 @@ function card(over: Partial<CardView> = {}): CardView {
     running: false,
     needsYou: false,
     hint: null,
+    repo: null,
+    branch: null,
+    answerKind: null,
     updatedAt: "2026-10-23T12:00:00Z",
     ...over,
   };
@@ -85,6 +89,22 @@ describe("ActionPanel", () => {
     expect(fetch.mock.calls[0]).toEqual(["/api/cards/0007/actions/answer", expect.objectContaining({ body: '{"text":"Yes, self-hosted."}' })]);
   });
 
+  it("says when Tequio stopped the agent, and offers to cancel instead of answering", () => {
+    render(
+      <ActionPanel
+        card={card({ status: "waiting", waitingFor: "answer", answerKind: "blocked", question: "Stopped before an outward action: `git push`." })}
+        notify={() => {}}
+      />,
+    );
+    expect(screen.getByText("Tequio stopped the agent:")).toBeTruthy();
+    expect(buttons()).toEqual(["Send answer", "Cancel run"]);
+  });
+
+  it("tells a code card's reviewer about the branch", () => {
+    render(<ActionPanel card={card({ type: "code", status: "review", branch: "tequio/0007-x" })} notify={() => {}} />);
+    expect(screen.getByText(/Approving removes the worktree and keeps tequio\/0007-x for you to merge/)).toBeTruthy();
+  });
+
   it("asks before cancelling", async () => {
     const fetch = mockFetch();
     render(<ActionPanel card={card({ status: "in_progress", running: true })} notify={() => {}} />);
@@ -124,6 +144,11 @@ describe("CardTile", () => {
     expect(screen.getByText("plan failed: overloaded")).toBeTruthy();
   });
 
+  it("shows a code card's repo and branch", () => {
+    tile({ type: "code", repo: "~/Developer/notes-cli", branch: "tequio/0007-fix-it" });
+    expect(screen.getByText("notes-cli · tequio/0007-fix-it")).toBeTruthy();
+  });
+
   it("opens the card on click", () => {
     const onOpen = vi.fn();
     render(
@@ -133,6 +158,35 @@ describe("CardTile", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: /Open card 0007/ }));
     expect(onOpen).toHaveBeenCalledWith("0007");
+  });
+});
+
+describe("NewCardDialog", () => {
+  // jsdom has <dialog> but not showModal().
+  HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) {
+    this.setAttribute("open", "");
+  };
+  const repos = [{ label: "~/Developer/notes-cli", path: "/Users/me/Developer/notes-cli", test: "npm test" }];
+
+  it("creates a code card in the chosen repo", async () => {
+    const fetch = mockFetch(card({ id: "0008", type: "code" }));
+    const onCreated = vi.fn();
+    render(<NewCardDialog open repos={repos} onClose={() => {}} onCreated={onCreated} notify={() => {}} />);
+    fireEvent.click(screen.getByLabelText("Code"));
+    expect((screen.getByLabelText(/Repo/) as HTMLSelectElement).value).toBe("~/Developer/notes-cli");
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Add CSV export" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create card" }));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith("0008"));
+    const body = JSON.parse((fetch.mock.calls[0] as unknown as [string, { body: string }])[1].body);
+    expect(body).toMatchObject({ title: "Add CSV export", type: "code", repo: "~/Developer/notes-cli", ready: false });
+  });
+
+  it("can't create a code card when no repo is allowed", () => {
+    render(<NewCardDialog open repos={[]} onClose={() => {}} onCreated={() => {}} notify={() => {}} />);
+    fireEvent.click(screen.getByLabelText("Code"));
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Fix it" } });
+    expect(screen.getByText(/No repos are allowed yet/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Create card" })).toHaveProperty("disabled", true);
   });
 });
 

@@ -46,12 +46,12 @@ const CardFrontmatterSchema = z.object({
 export type CardFrontmatter = z.infer<typeof CardFrontmatterSchema>;
 
 /**
- * Frontmatter fields Tequio may write. `budget` is the person's, but the CLI
- * (standing in for the board UI) may set it on request. Everything else,
+ * Frontmatter fields Tequio may write. `budget`, `gate_plan` and `repo` are the
+ * person's, but the CLI and the board may set them on request. Everything else,
  * and the body, belongs to the person.
  */
 export type CardPatch = Partial<
-  Pick<CardFrontmatter, "status" | "stage" | "cost_usd" | "turns" | "question" | "waiting_for" | "error" | "budget" | "gate_plan">
+  Pick<CardFrontmatter, "status" | "stage" | "cost_usd" | "turns" | "question" | "waiting_for" | "error" | "budget" | "gate_plan" | "repo">
 >;
 const PATCHABLE: readonly (keyof CardPatch)[] = [
   "status",
@@ -63,6 +63,7 @@ const PATCHABLE: readonly (keyof CardPatch)[] = [
   "error",
   "budget",
   "gate_plan",
+  "repo",
 ];
 
 export interface Card {
@@ -270,8 +271,10 @@ export function newCardText(opts: {
   type: Card["fm"]["type"];
   status: "backlog" | "ready";
   body?: string;
+  repo?: string | null;
 }): string {
-  const line = (kv: string, comment?: string) => (comment ? `${kv.padEnd(24)}# ${comment}` : kv);
+  // A comment needs a space before its "#", however long the value is.
+  const line = (kv: string, comment?: string) => (comment ? `${kv.padEnd(23)} # ${comment}` : kv);
   // JSON.stringify quotes the title safely as a YAML scalar.
   const fm = [
     line(`id: "${opts.id}"`),
@@ -280,7 +283,7 @@ export function newCardText(opts: {
     line(`status: ${opts.status}`, "backlog | ready | in_progress | waiting | review | done | failed"),
     line("stage: null", "research | plan | implement | verify"),
     line("gate_plan: null", "null uses config gates.plan"),
-    line("repo: null", "code cards: path to the repo"),
+    line(`repo: ${opts.repo ? renderScalar(opts.repo) : "null"}`, "code cards: path to the repo"),
     line("budget: null", "e.g. { max_turns: 60, max_usd: 5 }; null uses config"),
     line("cost_usd: 0"),
     line("turns: 0"),

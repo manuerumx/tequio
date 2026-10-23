@@ -178,12 +178,13 @@ describe("stops and failures", () => {
     expect(summary.error).toMatch(/output_markdown/);
   });
 
-  it("only runs ready research cards", async () => {
+  it("only runs ready research and code cards", async () => {
     const backlog = setup({}, { card: NO_GATE.replace("status: ready", "status: backlog") });
     await expect(backlog.run()).rejects.toThrow(/is backlog; only ready or in-progress cards can run/);
-    const code = setup({}, { card: NO_GATE.replace("type: research", "type: code") });
-    await expect(code.run()).rejects.toThrow(/only research cards run/);
+    const browse = setup({}, { card: NO_GATE.replace("type: research", "type: browse") });
+    await expect(browse.run()).rejects.toThrow(/browser cards arrive in Milestone 5/);
     expect(backlog.fake.requests).toHaveLength(0);
+    expect(browse.fake.requests).toHaveLength(0);
   });
 
   it("refuses to run a card that is already running", async () => {

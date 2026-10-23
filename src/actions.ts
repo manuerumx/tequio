@@ -5,6 +5,8 @@ import { effectiveBudget, readCard, updateCard, type Card, type CardFrontmatter 
 import type { Config } from "./config.js";
 import { acquireLock, lockHeld } from "./fsutil.js";
 import { appendProgress, ensureProgress } from "./progress.js";
+import { boardBaseDir, findAllowedRepo } from "./code.js";
+import { branchExists, removeWorktree, renameBranch } from "./git.js";
 import { publishResearch } from "./publish.js";
 import { cancelRequestPath, recoveryStep } from "./runner.js";
 import { NOTE_HEADINGS, resumeMessages } from "./stages/prompts.js";
@@ -78,6 +80,21 @@ export function approve(ctx: ActionContext, id: string): string {
       appendProgress(c.runDir, { time: now, stage: "run", outcome: "review", summary: "Moved to Review as is, although Verify failed." });
       return `Card ${fm.id} moved to Review.`;
     }
+    if (fm.status === "review" && c.state.code) {
+      const ws = c.state.code;
+      let kept = "";
+      try {
+        removeWorktree(ws.repo, ws.worktree);
+      } catch (err) {
+        kept = ` The worktree was kept at ${ws.worktree}: ${(err as Error).message}`;
+      }
+      c.state.pending = null;
+      saveState(c.runDir, c.state);
+      updateCard(c.path, { status: "done", waiting_for: null, question: null });
+      const merge = `Merge it with \`git -C ${ws.repo} merge ${ws.branch}\`.`;
+      appendProgress(c.runDir, { time: now, stage: "run", outcome: "done", summary: `Approved at Review. Branch ${ws.branch} is ready; Tequio never pushes it. ${merge}${kept}` });
+      return `Card ${fm.id} is done. Branch ${ws.branch} is ready to merge.${kept ? " The worktree was kept." : ""}`;
+    }
     if (fm.status === "review") {
       const published = fm.type === "research"
         ? publishResearch({ vault: ctx.config.notes.vault, fm, runDir: c.runDir, date: now })
@@ -119,13 +136,17 @@ export function answer(ctx: ActionContext, id: string, text: string): string {
     const pending = c.state.pending;
     if (fm.status !== "waiting" || fm.waiting_for !== "answer" || pending?.kind !== "answer") refuse(fm, "answer");
     c.state.feedback.push({ kind: "answer", stage: pending.stage, text, at: new Date().toISOString() });
+    const message =
+      pending.reason === "blocked"
+        ? resumeMessages.blocked(pending.stage, pending.stopped ?? pending.question, text)
+        : pending.reason === "branch"
+          ? resumeMessages.branch(pending.stage, text)
+          : resumeMessages.answer(pending.stage, pending.question, text);
     const step: Step = {
       stage: pending.stage,
       attempt: pending.attempt,
-      notes: [{ heading: NOTE_HEADINGS.earlierAnswer, text: `Question: ${pending.question}\n\nAnswer: ${text}` }],
-      ...(pending.sessionId
-        ? { resume: { sessionId: pending.sessionId, message: resumeMessages.answer(pending.stage, pending.question, text) } }
-        : {}),
+      notes: [{ heading: NOTE_HEADINGS.earlierAnswer, text: `${pending.reason === "question" ? "Question" : "Tequio stopped the stage"}: ${pending.question}\n\nAnswer: ${text}` }],
+      ...(pending.sessionId ? { resume: { sessionId: pending.sessionId, message } } : {}),
     };
     queue(ctx, c, step, "answered", `Q: ${pending.question}\n\nA: ${text}`);
     return queuedMessage(fm, "Answer recorded.");
@@ -201,10 +222,23 @@ export function setBudget(ctx: ActionContext, id: string, change: { turns?: numb
  * Stop an In-progress card. A running stage is asked to stop through a
  * request file (works across processes); the runner then moves the card to
  * Failed, and Retry continues the stage. A queued card is moved directly.
+ * A card waiting for an answer (a question, or a stopped outward action) can
+ * be cancelled instead of answered; Retry then starts that stage over.
  */
 export function cancel(ctx: ActionContext, id: string): string {
   const path = ctx.board.findCardPath(id);
   const { fm } = readCard(path);
+  if (fm.status === "waiting" && fm.waiting_for === "answer") {
+    return withCard(ctx, id, (c) => {
+      const pending = c.state.pending;
+      if (pending?.kind !== "answer") refuse(c.card.fm, "cancel");
+      c.state.pending = { kind: "failed", step: { stage: pending.stage, attempt: pending.attempt, notes: [] } };
+      saveState(c.runDir, c.state);
+      updateCard(c.path, { status: "failed", waiting_for: null, question: null, error: "Cancelled by you." });
+      appendProgress(c.runDir, { time: (ctx.now ?? (() => new Date()))(), stage: "run", outcome: "cancelled", summary: `Cancelled by you instead of answering. Retry starts ${pending.stage} over.` });
+      return `Card ${fm.id} cancelled.`;
+    });
+  }
   if (fm.status !== "in_progress") refuse(fm, "cancel");
   const runDir = ctx.board.runDir(fm.id);
   if (lockHeld(join(runDir, ".lock"))) {
@@ -235,6 +269,28 @@ export function move(ctx: ActionContext, id: string, to: "ready" | "backlog"): s
   return `Card ${fm.id} is ${to === "ready" ? "ready" : "back in the backlog"}.`;
 }
 
+/** Check that `repo` may be used by a code card; throws with the allowed list otherwise. */
+export function checkRepo(ctx: ActionContext, repo: string): void {
+  if (findAllowedRepo(ctx.config, boardBaseDir(ctx.board), repo)) return;
+  const allowed = ctx.config.repos.allow.map((r) => (typeof r === "string" ? r : r.path));
+  throw new TequioError(
+    `${repo} is not on repos.allow in config.yaml. ${allowed.length ? `Allowed: ${allowed.join(", ")}.` : "No repos are allowed yet; add one there first."}`,
+  );
+}
+
+/** Set a code card's repo. Only before it starts: a running card has its worktree. */
+export function setRepo(ctx: ActionContext, id: string, repo: string): string {
+  const path = ctx.board.findCardPath(id);
+  const { fm } = readCard(path);
+  if (fm.type !== "code") throw new TequioError(`Card ${fm.id} is a ${fm.type} card; only code cards have a repo.`);
+  if (fm.status !== "backlog" && fm.status !== "ready") {
+    throw new TequioError(`Card ${fm.id} is ${describe(fm)}; its repo can only change in Backlog or Ready.`);
+  }
+  checkRepo(ctx, repo);
+  updateCard(path, { repo });
+  return `Card ${fm.id} repo: ${repo}.`;
+}
+
 /** Override the plan gate for one card; null uses config gates.plan. Applies to the next time Plan finishes. */
 export function setGatePlan(ctx: ActionContext, id: string, value: boolean | null): string {
   const path = ctx.board.findCardPath(id);
@@ -243,21 +299,39 @@ export function setGatePlan(ctx: ActionContext, id: string, value: boolean | nul
   return `Card ${fm.id} plan gate: ${shown}.`;
 }
 
-/** Archive the run folder and put the card back in Ready with its spend cleared. */
-export function reset(ctx: ActionContext, id: string): { message: string; archived?: string } {
+/**
+ * Archive the run folder and put the card back in Ready with its spend
+ * cleared. A code card's worktree is removed and its branch renamed, so its
+ * commits are kept and the next run can start a fresh branch.
+ */
+export function reset(ctx: ActionContext, id: string): { message: string; archived?: string; branch?: string } {
   const path = ctx.board.findCardPath(id);
   const { fm } = readCard(path);
   const runDir = ctx.board.runDir(fm.id);
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   let archived: string | undefined;
+  let branch: string | undefined;
   if (existsSync(runDir)) {
     const release = acquireLock(join(runDir, ".lock"), `Card ${fm.id}`);
-    release();
-    archived = `${runDir}.reset-${new Date().toISOString().replace(/[:.]/g, "-")}`;
+    try {
+      const ws = loadState(runDir)?.code;
+      if (ws) {
+        if (existsSync(ws.worktree)) removeWorktree(ws.repo, ws.worktree, { force: true });
+        if (branchExists(ws.repo, ws.branch)) {
+          branch = `${ws.branch}-reset-${stamp}`;
+          renameBranch(ws.repo, ws.branch, branch);
+        }
+      }
+    } finally {
+      release();
+    }
+    archived = `${runDir}.reset-${stamp}`;
     renameSync(runDir, archived);
   }
   updateCard(path, { status: "ready", stage: null, question: null, waiting_for: null, error: null, cost_usd: 0, turns: 0 });
   const spend = `${fm.turns} ${fm.turns === 1 ? "turn" : "turns"}, $${fm.cost_usd.toFixed(2)}`;
-  return { message: `Card ${fm.id} is ready again. Previous spend: ${spend}.`, archived };
+  const kept = branch ? ` Its branch was kept as ${branch}.` : "";
+  return { message: `Card ${fm.id} is ready again. Previous spend: ${spend}.${kept}`, archived, branch };
 }
 
 /** The command a card is waiting for, for `show` and error messages. */

@@ -10,10 +10,17 @@ export interface StageRequest {
   cardId: string;
   stage: Stage;
   attempt: number;
-  /** The only directory the session works in: the run folder (or a worktree for code cards). */
+  /** The directory the session works in: the run folder, or the card's worktree for code cards. */
   workDir: string;
-  /** Subdirectories of workDir the session may write to. Empty unless `write_files` is granted. */
+  /** Other directories the session may read (a code card's run folder). */
+  readableDirs?: string[];
+  /** Directories the session may write to. Empty unless `write_files` is granted. */
   writableDirs: string[];
+  /**
+   * Required with `bash`: shell commands run sandboxed, with no network, writes
+   * only to workDir and temp, and these paths unreadable or unwritable.
+   */
+  sandbox?: { denyRead: string[]; denyWrite: string[] };
   capabilities: Capability[];
   model: string;
   systemPrompt: string;
@@ -44,7 +51,9 @@ export type StageOutcome =
   /** The signal was aborted; the session may be resumed later. */
   | "cancelled"
   /** `resume` was requested but the session doesn't exist; start fresh instead. */
-  | "resume_failed";
+  | "resume_failed"
+  /** The agent tried an outward or irreversible action; the stage stopped before it ran. */
+  | "blocked";
 
 export interface StageResult {
   outcome: StageOutcome;
@@ -60,6 +69,8 @@ export interface StageResult {
   sessionCostUsd?: number;
   /** Last assistant text, kept when a stage stops early. */
   partialText?: string;
+  /** What was stopped, when outcome is "blocked". */
+  blocked?: { command: string; reason: string };
   errors: string[];
 }
 

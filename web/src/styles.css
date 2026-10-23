@@ -146,6 +146,7 @@ h3 {
 }
 
 input,
+select,
 textarea {
   font: inherit;
   color: var(--text);
@@ -404,6 +405,16 @@ textarea {
 }
 .tile__stage {
   margin-left: auto;
+}
+.tile__repo {
+  font-size: 12px;
+  color: var(--text-2);
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
+}
+.repo-picker {
+  display: grid;
+  gap: 4px;
 }
 .tile__title {
   font-weight: 550;

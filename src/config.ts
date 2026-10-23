@@ -16,6 +16,15 @@ export const BudgetSchema = z.object({
 });
 export type Budget = z.infer<typeof BudgetSchema>;
 
+/** A repo code cards may work in: a path, or a path with commands Tequio runs for it. */
+const RepoEntrySchema = z.strictObject({
+  path: z.string().min(1),
+  /** Run by Tequio in each new worktree, before any agent edits (e.g. `npm ci`). */
+  setup: z.string().min(1).optional(),
+  /** The command Verify must run (e.g. `npm test`). */
+  test: z.string().min(1).optional(),
+});
+
 export const ConfigSchema = z.object({
   version: z.literal(1),
   gates: z.object({ plan: z.boolean() }),
@@ -28,7 +37,7 @@ export const ConfigSchema = z.object({
     implement: StageConfigSchema,
     verify: StageConfigSchema,
   }),
-  repos: z.object({ allow: z.array(z.string()) }),
+  repos: z.object({ allow: z.array(z.union([z.string().min(1), RepoEntrySchema])) }),
   notes: z.object({ vault: z.string().nullable() }),
 });
 export type Config = z.infer<typeof ConfigSchema>;
@@ -71,8 +80,8 @@ stages:                     # executor and model per stage; cards may override
   implement: { executor: claude, model: claude-opus-5-5 }
   verify:    { executor: claude, model: claude-sonnet-5-5 }
 
-repos:
-  allow: []                 # code cards: repos agents may work in (Milestone 4)
+repos:                      # code cards may only use repos listed here
+  allow: []                 # a path, or { path: ~/src/app, setup: npm ci, test: npm test }
 
 notes:
   vault: null               # Obsidian vault path for finished research cards

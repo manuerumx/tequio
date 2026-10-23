@@ -38,13 +38,14 @@ export const api = {
   board: () => request<BoardResponse>("GET", "/api/board"),
   card: (id: string) => request<CardDetail>("GET", `/api/cards/${enc(id)}`),
   file: (id: string, name: string) => request<string>("GET", `/api/cards/${enc(id)}/files/${enc(name)}`),
-  create: (input: { title: string; body: string; ready: boolean }) => request<CardView>("POST", "/api/cards", input),
+  create: (input: { title: string; body: string; ready: boolean; type: "research" | "code"; repo?: string }) =>
+    request<CardView>("POST", "/api/cards", input),
   saveBody: (id: string, body: string, baseHash: string) =>
     request<CardDetail>("PUT", `/api/cards/${enc(id)}/body`, { body, baseHash }),
   move: (id: string, to: "ready" | "backlog") => request<ActionResponse>("POST", `/api/cards/${enc(id)}/move`, { to }),
   action: (id: string, action: ActionName, text?: string) =>
     request<ActionResponse>("POST", `/api/cards/${enc(id)}/actions/${action}`, text === undefined ? {} : { text }),
-  settings: (id: string, input: { gatePlan?: boolean | null; budget?: { maxTurns?: number; maxUsd?: number } }) =>
+  settings: (id: string, input: { gatePlan?: boolean | null; budget?: { maxTurns?: number; maxUsd?: number }; repo?: string }) =>
     request<ActionResponse>("PATCH", `/api/cards/${enc(id)}/settings`, input),
 };
 

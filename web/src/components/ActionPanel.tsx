@@ -40,10 +40,22 @@ export function ActionPanel({ card, notify }: { card: CardView; notify: Notify }
     return (
       <div className="panel" data-testid="panel-answer">
         <Notice tone="attention">
-          <strong>The agent asks:</strong>
+          <strong>{card.answerKind === "blocked" ? "Tequio stopped the agent:" : card.answerKind === "branch" ? "The worktree needs you:" : "The agent asks:"}</strong>
           <Markdown text={card.question ?? ""} />
         </Notice>
-        <TextAction label="Your answer" placeholder="Type your answer" button="Send answer" primary busy={busy} onSubmit={(t) => act("answer", t)} />
+        <TextAction
+          label="Your answer"
+          placeholder={card.answerKind === "blocked" ? "e.g. Skip that; finish without it" : "Type your answer"}
+          button="Send answer"
+          primary
+          busy={busy}
+          onSubmit={(t) => act("answer", t)}
+        />
+        {card.answerKind === "blocked" && (
+          <div className="panel__row">
+            <ConfirmButton label="Cancel run" confirm="Cancel this run? It moves to Failed; Retry continues it." busy={busy} variant="danger" onConfirm={() => void act("cancel")} />
+          </div>
+        )}
       </div>
     );
   }
@@ -78,7 +90,11 @@ export function ActionPanel({ card, notify }: { card: CardView; notify: Notify }
   if (card.status === "review") {
     return (
       <div className="panel" data-testid="panel-review">
-        <Notice tone="attention">Verify passed. Read result.md under Outputs, then approve it or send it back.</Notice>
+        <Notice tone="attention">
+          {card.type === "code"
+            ? `Verify passed. Read result.md and branch.md under Outputs, then approve it or send it back. Approving removes the worktree and keeps ${card.branch ?? "the branch"} for you to merge.`
+            : "Verify passed. Read result.md under Outputs, then approve it or send it back."}
+        </Notice>
         <div className="panel__row">
           <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void act("approve")}>
             Approve → Done
@@ -106,7 +122,13 @@ export function ActionPanel({ card, notify }: { card: CardView; notify: Notify }
           <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void act("retry")}>
             Retry {card.stage ?? ""}
           </button>
-          <ConfirmButton label="Reset" confirm="Archive this run and start over?" busy={busy} variant="danger" onConfirm={() => void act("reset")} />
+          <ConfirmButton
+            label="Reset"
+            confirm={card.branch ? "Archive this run, remove its worktree and rename its branch (its commits are kept), then start over?" : "Archive this run and start over?"}
+            busy={busy}
+            variant="danger"
+            onConfirm={() => void act("reset")}
+          />
         </div>
       </div>
     );

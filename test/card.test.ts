@@ -57,6 +57,13 @@ describe("parseCard", () => {
     expect(card.fm.status).toBe("backlog");
     expect(card.fm.budget).toBeNull();
   });
+
+  it("keeps a long repo path apart from its comment", () => {
+    const repo = "/Users/someone/Developer/a-rather-long-repository-name: with a colon";
+    const text = newCardText({ id: "0013", title: "Fix it", type: "code", status: "ready", repo });
+    expect(parseCard(text, "/x/0013-t.card.md").fm).toMatchObject({ type: "code", repo });
+    expect(text).toMatch(/^type: code {14}# research/m);
+  });
 });
 
 describe("updateCard", () => {

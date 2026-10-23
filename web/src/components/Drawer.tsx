@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import type { CardDetail, RunFile } from "../../../src/shared/api-types";
+import type { CardDetail, RepoOption, RunFile } from "../../../src/shared/api-types";
 import { api, ApiError } from "../api";
 import { COLUMN_LABELS, timeAgo, usd, WAITING_LABELS } from "../format";
 import { ActionPanel, type Notify } from "./ActionPanel";
 import { Markdown, Notice } from "./bits";
 import { LogTail } from "./LogTail";
-import { BudgetEditor, GateToggle } from "./Settings";
+import { BudgetEditor, GateToggle, RepoPicker } from "./Settings";
 
 type Tab = "card" | "outputs" | "progress" | "log";
 
@@ -121,12 +121,13 @@ function Outputs({ detail, refreshKey }: { detail: CardDetail; refreshKey: numbe
   }, [files.map((f) => f.name).join(","), name, latest?.name]);
   const { text, error } = useFile(detail.id, name, refreshKey);
   if (files.length === 0) return <p className="muted">No stage has written output yet.</p>;
-  const label = (f: RunFile) => (f.kind === "output" ? f.name : `${f.name.replace(".md", "")}`);
+  const primary = (f: RunFile) => f.kind === "output" || f.kind === "branch";
+  const label = (f: RunFile) => (primary(f) ? f.name : `${f.name.replace(".md", "")}`);
   return (
     <div className="outputs">
       <div className="outputs__files" role="tablist" aria-label="Output files">
         {files.map((f) => (
-          <button key={f.name} type="button" role="tab" aria-selected={f.name === name} className={`pill${f.name === name ? " pill--on" : ""}${f.kind !== "output" ? " pill--quiet" : ""}`} onClick={() => setName(f.name)}>
+          <button key={f.name} type="button" role="tab" aria-selected={f.name === name} className={`pill${f.name === name ? " pill--on" : ""}${primary(f) ? "" : " pill--quiet"}`} onClick={() => setName(f.name)}>
             {label(f)}
           </button>
         ))}
@@ -148,6 +149,7 @@ export function Drawer(props: {
   id: string;
   refreshKey: number;
   defaultGatePlan: boolean;
+  repos: RepoOption[];
   onClose: () => void;
   notify: Notify;
 }) {
@@ -222,6 +224,20 @@ export function Drawer(props: {
               <dt>Updated</dt>
               <dd>{timeAgo(detail.updatedAt)}</dd>
             </div>
+            {detail.repo && (
+              <div>
+                <dt>Repo</dt>
+                <dd title={detail.code?.repo ?? detail.repo}>{detail.repo}</dd>
+              </div>
+            )}
+            {detail.code && (
+              <div>
+                <dt>Branch</dt>
+                <dd title={`Worktree: ${detail.code.worktree}${detail.code.worktreeExists ? "" : " (removed)"}`}>
+                  {detail.code.branch} <span className="muted">from {detail.code.base.slice(0, 8)}</span>
+                </dd>
+              </div>
+            )}
           </dl>
           <ActionPanel card={detail} notify={props.notify} />
           <nav className="tabs" role="tablist" aria-label="Card views">
@@ -237,6 +253,9 @@ export function Drawer(props: {
                 <BodyEditor key={detail.id} detail={detail} notify={props.notify} />
                 <section className="settings">
                   <h3>Settings</h3>
+                  {detail.type === "code" && (detail.status === "backlog" || detail.status === "ready") && (
+                    <RepoPicker card={detail} repos={props.repos} notify={props.notify} />
+                  )}
                   <GateToggle card={detail} defaultOn={props.defaultGatePlan} notify={props.notify} />
                   {detail.waitingFor !== "budget" && <BudgetEditor card={detail} notify={props.notify} />}
                   <p className="muted small">File: {detail.path}</p>

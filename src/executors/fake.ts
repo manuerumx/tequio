@@ -24,6 +24,8 @@ export function defaultFakeOutput(req: StageRequest): Record<string, unknown> {
     ...base,
     verdict: "pass",
     criteria: [{ criterion: "(fake) all criteria", pass: true, evidence: "Fake executor always passes." }],
+    // Code cards (Verify has Bash) report the tests they ran.
+    ...(req.capabilities.includes("bash") ? { tests: [{ command: "(fake) test command", exit_code: 0, summary: "Not run: fake executor." }] } : {}),
   };
 }
 
@@ -96,6 +98,7 @@ export class FakeExecutor implements Executor {
       sessionId,
       sessionCostUsd: step.sessionCostUsd ?? (req.resume?.priorCostUsd ?? 0) + costUsd,
       partialText: step.partialText,
+      ...(step.blocked ? { blocked: step.blocked } : {}),
       errors: step.errors ?? (outcome === "cancelled" ? ["Cancelled."] : []),
     };
   }

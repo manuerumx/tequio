@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "
 import { join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
-import { answer, approve, cancel, nextActionHint, reset, retry, revise, sendBack, setBudget } from "./actions.js";
+import { answer, approve, cancel, checkRepo, nextActionHint, reset, retry, revise, sendBack, setBudget } from "./actions.js";
 import { loadApiKey } from "./auth.js";
 import { Board } from "./board.js";
 import { effectiveBudget, readCard, stageConfigFor, updateCard } from "./card.js";
@@ -13,6 +13,7 @@ import { makeExecutors } from "./executors/index.js";
 import { readProgress } from "./progress.js";
 import { expandHome } from "./publish.js";
 import { runCard, type RunnerDeps, type RunSummary } from "./runner.js";
+import { loadState } from "./state.js";
 import { startServer } from "./server/serve.js";
 import { describeEvent } from "./shared/describe.js";
 import { CARD_TYPES, EXECUTOR_NAMES, STAGES, TequioError, type CardType, type ExecutorName } from "./types.js";
@@ -21,7 +22,7 @@ const USAGE = `Usage: tequio <command> [options]
 
 Board
   init [--vault <path>]          Create the board folder and config.yaml; set the notes vault
-  new <title>                    Create a card (status backlog; --ready to queue it)
+  new <title>                    Create a card (status backlog; --ready to queue it; code cards need --repo)
   ready <id>                     Move a card to Ready
   show <id>                      Print a card's state, run files, progress and next step
   reset <id>                     Archive a card's run folder and put it back in Ready
@@ -38,11 +39,12 @@ Gates
   send-back <id> <changes>       Send a Review (or failed-Verify) card back to Implement
   budget <id> [--turns N] [--usd N]   Change a card's budget; resumes a budget stop
   retry <id>                     Rerun the stage a failed card stopped at
-  cancel <id>                    Stop an in-progress card (it moves to Failed; retry continues it)
+  cancel <id>                    Stop an in-progress card, or one waiting for an answer (it moves to Failed)
 
 Options
   --board <path>                 Board folder (default: $TEQUIO_BOARD or ./.board)
-  --type <type>                  new: research | code | browse | mixed (default research)
+  --type <type>                  new: research | code (default research); browse and mixed come later
+  --repo <path>                  new: the repo a code card works in (must be on repos.allow)
   --ready                        new: create the card in Ready
   --executor <name>              run, dispatch, serve: use this executor for every stage (fake = free dry run)
   -h, --help                     Show this help
@@ -203,7 +205,7 @@ function cmdShow(board: Board, id: string): void {
   const waiting = fm.waiting_for ? `, waiting for ${fm.waiting_for.replace("_", " ")}` : "";
   out(`${fm.id} ${fm.title}`);
   out(`  file:    ${shown(path)}`);
-  out(`  type:    ${fm.type}`);
+  out(`  type:    ${fm.type}${fm.repo ? ` (repo ${fm.repo})` : ""}`);
   out(`  status:  ${fm.status}${fm.stage ? ` (stage ${fm.stage}${waiting})` : ""}`);
   out(`  spend:   ${fm.turns}/${budget.max_turns} turns, $${fm.cost_usd.toFixed(2)}/$${budget.max_usd}`);
   if (fm.question) out(`  needs you: ${fm.question}`);
@@ -212,6 +214,11 @@ function cmdShow(board: Board, id: string): void {
   if (hint) out(`  next:    ${hint}`);
   const runDir = board.runDir(fm.id);
   if (!existsSync(runDir)) return;
+  const ws = loadState(runDir)?.code;
+  if (ws) {
+    out(`  branch:  ${ws.branch} (from ${ws.base.slice(0, 12)} in ${shown(ws.repo)})`);
+    out(`  worktree: ${shown(ws.worktree)}${existsSync(ws.worktree) ? "" : " (removed)"}`);
+  }
   const files = readdirSync(runDir).filter((f) => !f.startsWith(".") && f !== "logs" && f !== "state.json");
   const logs = existsSync(join(runDir, "logs")) ? readdirSync(join(runDir, "logs")) : [];
   out(`  run:     ${shown(runDir)}: ${files.join(", ")}`);
@@ -265,6 +272,7 @@ async function main(argv: string[]): Promise<number> {
     options: {
       board: { type: "string" },
       type: { type: "string" },
+      repo: { type: "string" },
       ready: { type: "boolean" },
       executor: { type: "string" },
       vault: { type: "string" },
@@ -300,7 +308,13 @@ async function main(argv: string[]): Promise<number> {
       if (!CARD_TYPES.includes(type)) throw new TequioError(`--type must be one of ${CARD_TYPES.join(", ")}`);
       const title = rest.join(" ").trim();
       if (!title) throw new TequioError("new needs a title. See tequio --help.");
-      const card = board.createCard(title, type, values.ready ? "ready" : "backlog");
+      if (type === "code") {
+        if (!values.repo) throw new TequioError("A code card needs --repo <path> (a repo listed under repos.allow).");
+        checkRepo(ctx(), values.repo);
+      } else if (values.repo) {
+        throw new TequioError("Only code cards have a repo; add --type code.");
+      }
+      const card = board.createCard(title, type, values.ready ? "ready" : "backlog", undefined, values.repo ?? null);
       out(`Created ${card.id}: ${shown(card.path)}`);
       out("Write the goal and acceptance criteria in the body, then `tequio ready` it.");
       return 0;

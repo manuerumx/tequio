@@ -55,6 +55,7 @@ describe("buildAgentEnv", () => {
       CLAUDE_CONFIG_DIR: "/b/.claude",
       CLAUDE_AGENT_SDK_CLIENT_APP: "tequio/0.1.0",
       CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: "1",
+      CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1",
     });
   });
 });

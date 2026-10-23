@@ -9,6 +9,7 @@ import {
 } from "@anthropic-ai/claude-agent-sdk";
 import { buildAgentEnv } from "../auth.js";
 import { TequioError } from "../types.js";
+import { findOutwardAction, type OutwardAction } from "./safety.js";
 import type { Capability, Executor, StageRequest, StageResult } from "./types.js";
 
 const CAPABILITY_TOOLS: Record<Capability, string[]> = {
@@ -39,15 +40,16 @@ function absRule(tool: string, dir: string): string {
   return `${tool}(/${dir}/**)`;
 }
 
-export function allowRulesFor(tools: string[], workDir: string, writableDirs: string[]): string[] {
+export function allowRulesFor(tools: string[], readDirs: string[], writableDirs: string[]): string[] {
   const rules: string[] = [];
   // Scoped, not bare: a bare "Read" would approve reads anywhere on disk.
-  if (tools.includes("Read")) rules.push(absRule("Read", workDir));
+  if (tools.includes("Read")) for (const dir of readDirs) rules.push(absRule("Read", dir));
   // Edit(...) rules govern every file-writing tool, Write included.
   if (tools.includes("Write") || tools.includes("Edit")) {
     for (const dir of writableDirs) rules.push(absRule("Edit", dir));
   }
-  for (const tool of ["WebSearch", "WebFetch"]) if (tools.includes(tool)) rules.push(tool);
+  // Bash is bare: every command runs inside the sandbox, which holds no matter what the command says.
+  for (const tool of ["WebSearch", "WebFetch", "Bash"]) if (tools.includes(tool)) rules.push(tool);
   return rules;
 }
 
@@ -74,6 +76,26 @@ export interface ToolPolicy {
   tools: string[];
   readRoots: string[];
   writeRoots: string[];
+}
+
+/** Why a Bash call is denied; `block` also stops the stage so the person sees it. */
+export interface BashDecision {
+  deny: string;
+  block?: OutwardAction;
+}
+
+export function checkBashCall(toolInput: unknown, policy: ToolPolicy): BashDecision | null {
+  const input = (typeof toolInput === "object" && toolInput !== null ? toolInput : {}) as Record<string, unknown>;
+  // Ignored by the sandbox anyway; deny it with a reason the agent can act on.
+  if (input.dangerouslyDisableSandbox === true) {
+    return { deny: "The sandbox can't be turned off in Tequio. Run the command without dangerouslyDisableSandbox, or do without it." };
+  }
+  const action = findOutwardAction(typeof input.command === "string" ? input.command : "", {
+    cwd: policy.cwd,
+    writeRoots: [policy.cwd, ...policy.writeRoots],
+  });
+  if (!action) return null;
+  return { deny: `Stopped: ${action.reason}. Tequio never runs outward or irreversible actions; the person has been asked.`, block: action };
 }
 
 function pathArgs(toolName: string, input: Record<string, unknown>): string[] {
@@ -106,34 +128,51 @@ export function checkToolCall(toolName: string, toolInput: unknown, policy: Tool
   return null;
 }
 
-export function pathGuardHook(policy: ToolPolicy): HookCallback {
+/** Denies tools outside the stage, paths outside its folders, and Bash commands on the stop list. */
+export function pathGuardHook(policy: ToolPolicy, onBlocked?: (action: OutwardAction) => void): HookCallback {
+  const deny = (reason: string) => ({
+    hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "deny" as const, permissionDecisionReason: reason },
+  });
   return async (input) => {
     if (input.hook_event_name !== "PreToolUse") return {};
     const reason = checkToolCall(input.tool_name, input.tool_input, policy);
-    if (!reason) return {};
-    return {
-      hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason },
-    };
+    if (reason) return deny(reason);
+    if (input.tool_name !== "Bash") return {};
+    const bash = checkBashCall(input.tool_input, policy);
+    if (!bash) return {};
+    if (bash.block) {
+      onBlocked?.(bash.block);
+      return { ...deny(bash.deny), continue: false, stopReason: `Stopped before an outward action: ${bash.block.command}` };
+    }
+    return deny(bash.deny);
   };
 }
 
 export function buildQueryOptions(
   req: StageRequest,
-  ctx: { env: Record<string, string>; abortController: AbortController; stderr?: (data: string) => void },
+  ctx: {
+    env: Record<string, string>;
+    abortController: AbortController;
+    stderr?: (data: string) => void;
+    onBlocked?: (action: OutwardAction) => void;
+  },
 ): Options {
   const workDir = realish(req.workDir);
+  const readDirs = [workDir, ...(req.readableDirs ?? []).map(realish)];
   const writableDirs = req.writableDirs.map(realish);
   const tools = toolsFor(req.capabilities);
-  const policy: ToolPolicy = { cwd: workDir, tools, readRoots: [workDir], writeRoots: writableDirs };
+  if (tools.includes("Bash") && !req.sandbox) throw new TequioError(`The ${req.stage} stage has Bash but no sandbox; refusing to run.`);
+  const policy: ToolPolicy = { cwd: workDir, tools, readRoots: readDirs, writeRoots: writableDirs };
   return {
     cwd: workDir,
     model: req.model,
     systemPrompt: req.systemPrompt,
     // `tools` is the exact tool set; `dontAsk` denies anything the allow rules don't cover.
     tools,
-    allowedTools: allowRulesFor(tools, workDir, writableDirs),
+    allowedTools: allowRulesFor(tools, readDirs, writableDirs),
     permissionMode: "dontAsk",
-    hooks: { PreToolUse: [{ hooks: [pathGuardHook(policy)] }] },
+    hooks: { PreToolUse: [{ hooks: [pathGuardHook(policy, ctx.onBlocked)] }] },
+    ...(tools.includes("Bash") && req.sandbox ? { sandbox: sandboxFor(req.sandbox) } : {}),
     // No user/project/local settings, CLAUDE.md, MCP servers or skills from this machine.
     settingSources: [],
     strictMcpConfig: true,
@@ -149,10 +188,28 @@ export function buildQueryOptions(
   };
 }
 
+/**
+ * Shell commands run in the OS sandbox (Seatbelt on macOS). Fail-closed: no
+ * sandbox, no session; no way for a command to opt out. Writes go only to the
+ * working directory and temp; there is no network beyond binding localhost
+ * ports for tests.
+ */
+export function sandboxFor(paths: { denyRead: string[]; denyWrite: string[] }): NonNullable<Options["sandbox"]> {
+  return {
+    enabled: true,
+    failIfUnavailable: true,
+    allowUnsandboxedCommands: false,
+    autoAllowBashIfSandboxed: true,
+    network: { allowedDomains: [], allowLocalBinding: true },
+    filesystem: { denyRead: paths.denyRead, denyWrite: paths.denyWrite },
+  };
+}
+
 export interface RunContext {
   /** Set when the call resumed a session; its last known total is subtracted from the result's. */
   resumed?: { priorCostUsd: number };
   authProblem?: string;
+  blocked?: OutwardAction;
   aborted?: boolean;
   thrown?: unknown;
   lastText?: string;
@@ -182,6 +239,7 @@ export function mapResult(result: SDKResultMessage | undefined, ctx: RunContext 
     partialText: ctx.lastText,
   };
   if (ctx.authProblem) return { ...base, outcome: "error", errors: [ctx.authProblem] };
+  if (ctx.blocked) return { ...base, outcome: "blocked", blocked: ctx.blocked, errors: [`Stopped before: ${ctx.blocked.command} (${ctx.blocked.reason})`] };
   if (ctx.aborted && !(result?.subtype === "success" && !result.is_error)) {
     return { ...base, outcome: "cancelled", errors: ["Cancelled."] };
   }
@@ -253,6 +311,9 @@ export class ClaudeExecutor implements Executor {
         ctx.stderrTail!.push(...data.split("\n").filter(Boolean));
         ctx.stderrTail!.splice(0, Math.max(0, ctx.stderrTail!.length - 20));
       },
+      onBlocked: (action) => {
+        ctx.blocked ??= action;
+      },
     });
 
     let result: SDKResultMessage | undefined;
@@ -270,6 +331,10 @@ export class ClaudeExecutor implements Executor {
           }
         } else if (msg.type === "result") {
           result = msg;
+        } else if (ctx.blocked && msg.type === "assistant") {
+          // The hook asked the session to stop; if it carries on anyway, stop it here.
+          abortController.abort();
+          break;
         } else {
           ctx.lastText = assistantText(msg) ?? ctx.lastText;
         }

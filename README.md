@@ -2,7 +2,7 @@
 
 A local kanban board whose cards are worked on by Claude Agent SDK sessions. See `Tequio — PRD v1.md` for the full spec.
 
-**Status: Milestone 3, web board.** Research cards run Research → Plan → Implement → Verify, driven from a local web board, the CLI, or a headless dispatcher. They pause at the plan gate, for agent questions, at budget stops, after a failing Verify, and at Review. They survive restarts and crashes, and finished research is published to an Obsidian vault. All state lives in `.board/`. Code cards, browser cards and OpenCode come in later milestones.
+**Status: Milestone 4, code cards.** Research and code cards run Research → Plan → Implement → Verify, driven from a local web board, the CLI, or a headless dispatcher. They pause at the plan gate, for agent questions, at budget stops, after a failing Verify, and at Review. They survive restarts and crashes. Finished research is published to an Obsidian vault. A code card works in its own git worktree, and its deliverable is a local branch that Tequio never pushes. All state lives in `.board/`. Browser cards and OpenCode come in later milestones.
 
 ## Setup
 
@@ -23,12 +23,58 @@ Tequio reads only `TEQUIO_ANTHROPIC_API_KEY` and ignores any `ANTHROPIC_API_KEY`
 
 A stage refuses to run if its session reports any other auth source. Session transcripts stay under `.board/.claude/`, so stopped stages can be resumed.
 
+## Code cards
+
+A code card works on one repo, and the repo must be listed in `config.yaml`:
+
+```yaml
+repos:
+  allow:
+    - ~/Developer/notes-cli                  # just the path
+    - path: ~/Developer/distill
+      setup: npm ci                         # run once in each new worktree, before any agent edits
+      test: npm test                        # the command Verify must run
+```
+
+Create one on the board (New card → Code), or with `tequio new "<title>" --type code --repo <path>`. Relative paths are relative to the folder that holds `.board/`.
+
+- **Pick-up.** If the card's repo isn't on the list, or isn't a git repo with a commit, the card goes to Failed with the reason. Otherwise Tequio sets up the card's workspace:
+  - a branch `tequio/<id>-<slug>`, started from the repo's current `HEAD`
+  - a worktree at `.board/worktrees/<id>`
+  - the repo's `setup` command, run in that worktree with the clean environment (no API key). Its output goes to `logs/setup.log`. Files it leaves that git doesn't ignore are never committed.
+- **Stages.** Every stage works in the worktree. The run folder can be read but not written.
+  - Research reads the code and the web.
+  - Plan reads.
+  - Implement edits the worktree and runs commands, and has no web access.
+  - Verify runs the tests and checks each criterion against the diff. It must list the test commands it ran.
+- **Commits.** After each Implement, Tequio commits the worktree to the card's branch: `<id>: <title> (implement attempt N)`, with a `Tequio-Card` trailer. It uses your git identity, or `Tequio <tequio@localhost>`. Git hooks are off and the commit is unsigned: a hook in the worktree is code the agent could have edited, and a signing prompt would stall an unattended run. `branch.md` in the run folder shows the commits, the files changed and the diff.
+- **Verify can't change the code.** After Verify, Tequio puts the worktree back to the implemented commit. Ignored files, such as build output, stay.
+- **Review.** Approve removes the worktree and keeps the branch; `PROGRESS.md` gives the merge command. Send back runs Implement again on the same branch. Reset removes the worktree and renames the branch to `…-reset-<time>`, so its commits are kept and the next run starts a fresh branch.
+
+**Safety for code cards.** Shell commands run in the SDK's OS sandbox (Seatbelt on macOS):
+
+- **Fail-closed.** If the sandbox can't start, the stage doesn't run. A command can't opt out of it.
+- **Writes** go only to the worktree and temp. The repo's own branches, `HEAD`, index and `.git/info` are read-only, so only Tequio can move a branch.
+- **No network.** Commands may bind localhost ports for tests.
+- **Secrets are unreadable:** `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/.netrc`, `~/.claude`, the Keychains, Tequio's `.env`, the board's server token and session transcripts.
+- **No credentials in the environment.** Shell commands get no API key or other credentials (`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`).
+
+On top of that, a stop list checks each command before it runs (`src/executors/safety.ts`). It looks inside `sh -c`, `eval`, `$(…)` and wrappers like `env`/`timeout`, and catches:
+
+- `git push`, changes to remotes, and branch or tag deletes and switches
+- `gh`, `curl`, `wget`, `ssh` and other network tools (requests to `localhost` are fine)
+- publish and deploy commands
+- `open`/`osascript`/mail
+- deletes outside the worktree
+
+A hit stops the stage before the command runs. The card goes to Waiting with "Tequio stopped the agent". Answer to let it continue without that action, or cancel the card. The stop list is an early warning that tells you what happened; the sandbox is the boundary. If the worktree leaves the card's branch, the card waits the same way until you switch it back.
+
 ## The board
 
 `tequio serve` runs the board and the dispatcher in one process on `http://127.0.0.1:4310` (`--port` to change). Open the link it prints; it contains a token that signs your browser in.
 
 - **Seven columns,** one per status. Drag a card between Backlog and Ready; nothing else can be dragged.
-- **Tiles** show the card's type, stage, spend against its budget, a dot while it runs, and a badge when it needs you. The tab title counts cards that need you.
+- **Tiles** show the card's type, stage, spend against its budget, a dot while it runs, and a badge when it needs you. Code cards also show their repo and branch. The tab title counts cards that need you.
 - **The drawer** (click a card) has an action panel for the card's state:
   - approve or revise a plan
   - answer a question
@@ -37,7 +83,7 @@ A stage refuses to run if its session reports any other auth source. Session tra
   - cancel a run
   - retry or reset a failed card
 
-  Its tabs show the editable body, the rendered stage outputs (with earlier attempts), PROGRESS.md, and a live tail of each stage's log. Settings hold the plan-gate toggle and the budget.
+  Its tabs show the editable body, the rendered stage outputs (with `branch.md` and earlier attempts), PROGRESS.md, and a live tail of each stage's log. Settings hold the plan-gate toggle and the budget, plus a code card's repo while it's still in Backlog or Ready.
 - **Live updates** come over Server-Sent Events, so an edit to a card in your editor shows within a second. A 5-second rescan covers file events the OS drops.
 - **Cancel** stops the running stage and moves the card to Failed with "Cancelled by you". Retry continues the same session. `tequio cancel <id>` does the same from a terminal.
 
@@ -49,7 +95,8 @@ A stage refuses to run if its session reports any other auth source. Session tra
 
 ```text
 tequio init [--vault <path>]       create .board/ with config.yaml; set the notes vault
-tequio new "<title>" [--ready]     create a card (edit its body afterwards)
+tequio new "<title>" [--ready]     create a research card (edit its body afterwards)
+tequio new "<title>" --type code --repo <path>   create a code card for an allowed repo
 tequio ready <id>                  backlog → ready
 tequio run <id>                    run a ready card, or continue an in-progress one, until it stops
 tequio serve [--port N]            web board + dispatcher on 127.0.0.1 (default 4310)
@@ -62,7 +109,7 @@ tequio answer <id> "<text>"        answer the agent's question (resumes the same
 tequio send-back <id> "<changes>"  review or failed verify → implement, with your comment
 tequio budget <id> [--turns N] [--usd N]   change the budget; resumes a budget stop
 tequio retry <id>                  failed → rerun the stage it stopped at
-tequio cancel <id>                 stop an in-progress card → failed (retry continues it)
+tequio cancel <id>                 stop an in-progress card, or one waiting for an answer → failed
 tequio reset <id>                  archive runs/<id> and put the card back in ready
 ```
 
@@ -74,10 +121,10 @@ Run them with `npm run tequio -- <command>` or `npx tsx src/cli.ts <command>`. U
 - **Tools per stage** (`src/stages/definitions.ts`):
   - Research: web search, web fetch, read files
   - Plan: read files
-  - Implement: Research's tools plus writes under `runs/<id>/work/`
-  - Verify: read files
+  - Implement: Research's tools plus writes under `runs/<id>/work/`. For code cards: read, write and shell in the worktree, with no web.
+  - Verify: read files. For code cards: also the shell, to run the tests.
 
-  Each session gets exactly these tools in `dontAsk` mode, with path rules scoped to the run folder. A `PreToolUse` hook also denies any path outside it.
+  Each session gets exactly these tools in `dontAsk` mode, with path rules scoped to the run folder (or the worktree). A `PreToolUse` hook also denies any path outside it.
 - **State.** The card's frontmatter shows `status`, `stage`, `waiting_for` (`plan_approval | answer | budget | verify`) and `question`. `runs/<id>/state.json` holds what the dispatcher needs to continue:
   - the next step
   - why the card is waiting
@@ -101,7 +148,11 @@ npm test
 npm run typecheck
 ```
 
-Tests use `FakeExecutor` and scripted SDK streams; they never call the API. `test/setup.ts` removes the key from the environment and replaces the SDK's `query()` with one that throws.
+Tests use `FakeExecutor` and scripted SDK streams; they never call the API. `test/setup.ts` removes the key from the environment and replaces the SDK's `query()` with one that throws. Code-card tests use real git in temporary repos.
+
+Two scripts spend real API credit and are only run by hand:
+- `scripts/spike-sandbox.mts` checks that the sandbox holds under Tequio's options (about $0.05).
+- `scripts/live-check-m4.sh` sets up a demo repo and board for the Milestone 4 live check. Setting it up is free; running the cards is not.
 
 - Server tests drive the Hono app through `app.request()`, with no network.
 - Web component tests (`web/test/`) run in jsdom.

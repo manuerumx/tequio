@@ -135,6 +135,40 @@ describe("cards API", () => {
     expect((await t.send("POST", "/api/cards", { title: "  " })).status).toBe(400);
   });
 
+  it("creates code cards only for repos on repos.allow, and lists those repos", async () => {
+    const repo = tempDir("tequio-repo-");
+    const t = setup({ config: { repos: { allow: [{ path: repo, test: "npm test" }] } } });
+    const board = (await (await t.get("/api/board")).json()) as BoardResponse;
+    expect(board.repos).toEqual([{ label: repo, path: repo, test: "npm test" }]);
+
+    const refused = await t.send("POST", "/api/cards", { title: "Fix it", type: "code", repo: "/somewhere/else" });
+    expect(refused.status).toBe(400);
+    expect(((await refused.json()) as { error: string }).error).toMatch(/not on repos\.allow/);
+    expect((await t.send("POST", "/api/cards", { title: "Fix it", type: "code" })).status).toBe(400);
+    expect((await t.send("POST", "/api/cards", { title: "Read", repo })).status).toBe(400);
+
+    const res = await t.send("POST", "/api/cards", { title: "Fix it", type: "code", repo });
+    expect(res.status).toBe(201);
+    expect(await res.json()).toMatchObject({ id: "0001", type: "code", repo, branch: null, status: "backlog" });
+    expect(readCard(t.board.findCardPath("1")).fm.repo).toBe(repo);
+  });
+
+  it("changes a code card's repo only before it starts", async () => {
+    const repo = tempDir("tequio-repo-");
+    const other = tempDir("tequio-repo-");
+    const t = setup({ config: { repos: { allow: [repo, other] } } });
+    await t.send("POST", "/api/cards", { title: "Fix it", type: "code", repo });
+    const ok = await t.send("PATCH", "/api/cards/1/settings", { repo: other });
+    expect(ok.status).toBe(200);
+    expect(readCard(t.board.findCardPath("1")).fm.repo).toBe(other);
+    expect((await t.send("PATCH", "/api/cards/1/settings", { repo: "/not/allowed" })).status).toBe(400);
+    const path = t.board.findCardPath("1");
+    writeFileSync(path, readFileSync(path, "utf8").replace("status: backlog", "status: in_progress"));
+    const late = await t.send("PATCH", "/api/cards/1/settings", { repo });
+    expect(late.status).toBe(400);
+    expect(((await late.json()) as { error: string }).error).toMatch(/only change in Backlog or Ready/);
+  });
+
   it("edits the body and reports conflicts", async () => {
     const t = setup();
     writeCard(t.board);

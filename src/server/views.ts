@@ -15,13 +15,23 @@ const OUTPUT_ORDER = STAGES.map((s) => STAGE_DEFINITIONS[s].outputFile);
 /** Run files the board may read, by name. Anything else (state, locks, scratch work) is not served. */
 export function runFileKind(name: string): RunFile["kind"] | null {
   if (name === "PROGRESS.md") return "progress";
+  if (name === "branch.md") return "branch";
   if (OUTPUT_ORDER.includes(name)) return "output";
   if (/^(research|plan|result|verify)\.attempt-\d+\.md$/.test(name)) return "attempt";
   if (/^(research|plan|implement|verify)\.partial\.md$/.test(name)) return "partial";
   return null;
 }
 
-export function cardView(board: Board, config: Config, card: Card): CardView {
+/** The run state, or null when there is none or it can't be read (the board still shows the card). */
+function stateOf(runDir: string) {
+  try {
+    return existsSync(runDir) ? loadState(runDir) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function cardView(board: Board, config: Config, card: Card, state = stateOf(board.runDir(card.fm.id))): CardView {
   const { fm } = card;
   const budget = effectiveBudget(config, fm);
   return {
@@ -41,6 +51,9 @@ export function cardView(board: Board, config: Config, card: Card): CardView {
     running: lockHeld(join(board.runDir(fm.id), ".lock")),
     needsYou: fm.status === "waiting" || fm.status === "review",
     hint: nextActionHint(fm),
+    repo: fm.repo,
+    branch: state?.code?.branch ?? null,
+    answerKind: fm.waiting_for === "answer" && state?.pending?.kind === "answer" ? state.pending.reason : null,
     updatedAt: statSync(card.path).mtime.toISOString(),
   };
 }
@@ -48,7 +61,7 @@ export function cardView(board: Board, config: Config, card: Card): CardView {
 export function listRunFiles(runDir: string): RunFile[] {
   if (!existsSync(runDir)) return [];
   const rank = (f: RunFile) =>
-    f.kind === "output" ? OUTPUT_ORDER.indexOf(f.name) : f.kind === "progress" ? 10 : f.kind === "attempt" ? 20 : 30;
+    f.kind === "output" ? OUTPUT_ORDER.indexOf(f.name) : f.kind === "branch" ? 5 : f.kind === "progress" ? 10 : f.kind === "attempt" ? 20 : 30;
   return readdirSync(runDir)
     .map((name) => ({ name, kind: runFileKind(name) }))
     .filter((f): f is { name: string; kind: RunFile["kind"] } => f.kind !== null)
@@ -65,9 +78,10 @@ export function cardDetail(board: Board, config: Config, card: Card): CardDetail
   const logs = existsSync(logsDir)
     ? STAGES.filter((s) => existsSync(join(logsDir, `${s}.jsonl`)))
     : [];
-  const state = existsSync(runDir) ? loadState(runDir) : null;
+  const state = stateOf(runDir);
+  const ws = state?.code;
   return {
-    ...cardView(board, config, card),
+    ...cardView(board, config, card, state),
     body: card.body,
     bodyHash: bodyHash(card.body),
     path: card.path,
@@ -78,6 +92,7 @@ export function cardDetail(board: Board, config: Config, card: Card): CardDetail
       verifyRetries: state?.verifyRetries ?? 0,
       maxVerifyRetries: config.verify.max_retries,
     },
+    code: ws ? { repo: ws.repo, branch: ws.branch, base: ws.base, worktree: ws.worktree, worktreeExists: existsSync(ws.worktree) } : null,
   };
 }
 

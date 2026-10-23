@@ -44,3 +44,8 @@ export function timeAgo(iso: string, now = Date.now()): string {
   if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
   return new Date(iso).toLocaleDateString();
 }
+
+/** The last folder of a repo path, for tiles. */
+export function repoName(repo: string): string {
+  return repo.replace(/\/+$/, "").split("/").pop() || repo;
+}

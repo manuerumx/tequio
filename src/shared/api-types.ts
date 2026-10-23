@@ -31,13 +31,19 @@ export interface CardView {
   needsYou: boolean;
   /** CLI equivalent of what the card needs next. */
   hint: string | null;
+  /** Code cards: the repo, as written on the card. */
+  repo: string | null;
+  /** Code cards: the branch, once the card has been picked up. */
+  branch: string | null;
+  /** When waiting for an answer: whether the agent asked, Tequio stopped an outward action, or the worktree left its branch. */
+  answerKind: "question" | "blocked" | "branch" | null;
   updatedAt: string;
 }
 
 export interface RunFile {
   name: string;
-  /** Output files in pipeline order first, then earlier attempts and partials. */
-  kind: "output" | "progress" | "attempt" | "partial";
+  /** Output files in pipeline order first, then the branch summary, earlier attempts and partials. */
+  kind: "output" | "branch" | "progress" | "attempt" | "partial";
   size: number;
   updatedAt: string;
 }
@@ -49,6 +55,16 @@ export interface CardDetail extends CardView {
   files: RunFile[];
   logs: Stage[];
   attempts: { implement: number; verifyRetries: number; maxVerifyRetries: number };
+  /** Code cards, once picked up: where the work is. */
+  code: { repo: string; branch: string; base: string; worktree: string; worktreeExists: boolean } | null;
+}
+
+/** A repo code cards may use (repos.allow in config.yaml). */
+export interface RepoOption {
+  /** As written in config.yaml; what a new card's repo is set to. */
+  label: string;
+  path: string;
+  test: string | null;
 }
 
 export interface BoardResponse {
@@ -56,6 +72,7 @@ export interface BoardResponse {
   cards: CardView[];
   vault: string | null;
   defaultGatePlan: boolean;
+  repos: RepoOption[];
 }
 
 export type BoardEvent =
