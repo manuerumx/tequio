@@ -68,6 +68,8 @@ const SettingsSchema = z.object({
   repo: z.string().trim().min(1).max(1000).optional(),
   /** "claude" or an allowed "opencode/<model>" for the card's Research. */
   researchExecutor: z.string().trim().min(1).max(200).optional(),
+  /** "claude" or an allowed "opencode/<model>" for the card's Implement. */
+  implementExecutor: z.string().trim().min(1).max(200).optional(),
 });
 const STAGE_RE = /^(research|plan|implement|verify)$/;
 
@@ -185,6 +187,7 @@ export function createApp(opts: AppOptions): Hono {
     const messages: string[] = [];
     if (input.repo !== undefined) messages.push(setRepo(ctx(), id, input.repo));
     if (input.researchExecutor !== undefined) messages.push(setStageExecutor(ctx(), id, "research", input.researchExecutor));
+    if (input.implementExecutor !== undefined) messages.push(setStageExecutor(ctx(), id, "implement", input.implementExecutor));
     if (input.gatePlan !== undefined) messages.push(setGatePlan(ctx(), id, input.gatePlan));
     if (input.budget && (input.budget.maxTurns !== undefined || input.budget.maxUsd !== undefined)) {
       messages.push(setBudget(ctx(), id, { turns: input.budget.maxTurns, usd: input.budget.maxUsd }));

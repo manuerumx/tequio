@@ -324,7 +324,7 @@ export async function runCard(deps: RunnerDeps, id: string, opts: { signal?: Abo
           : {}),
         capabilities,
         model: stageConfig.model,
-        systemPrompt: systemPromptFor(stage, card.fm.type),
+        systemPrompt: systemPromptFor(stage, card.fm.type, { executor: stageConfig.executor }),
         prompt: userPromptFor(stage, {
           fm: card.fm,
           body: card.body,

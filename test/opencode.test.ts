@@ -18,6 +18,7 @@ import {
 import type { Executor, StageRequest } from "../src/executors/types.js";
 import { runCard } from "../src/runner.js";
 import { describeEvent } from "../src/shared/describe.js";
+import { systemPromptFor } from "../src/stages/prompts.js";
 import { loadState } from "../src/state.js";
 import type { ExecutorName } from "../src/types.js";
 import { PRD_CARD, tempBoard, tempDir, writeCard } from "./helpers.js";
@@ -45,10 +46,18 @@ describe("OpenCode server setup", () => {
     expect(plan).toMatchObject({ webfetch: "deny", websearch: "deny", read: "allow" });
   });
 
-  it("runs only stages that read and search", () => {
-    expect(opencodeCapabilityProblem(["read_files", "web_search", "web_fetch"])).toBeNull();
-    expect(opencodeCapabilityProblem(["read_files", "write_files"])).toMatch(/also needs write_files/);
-    expect(opencodeCapabilityProblem(["read_files", "browser"])).toMatch(/browser/);
+  it("runs any stage without the browser, writing and using the shell only in Implement", () => {
+    expect(opencodeCapabilityProblem("research", ["read_files", "web_search", "web_fetch"])).toBeNull();
+    expect(opencodeCapabilityProblem("implement", ["read_files", "write_files", "web_search", "web_fetch"])).toBeNull();
+    expect(opencodeCapabilityProblem("implement", ["read_files", "write_files", "bash"])).toBeNull();
+    expect(opencodeCapabilityProblem("verify", ["read_files", "bash"])).toMatch(/only in Implement; verify here needs the shell/);
+    expect(opencodeCapabilityProblem("implement", ["read_files", "write_files", "browser"])).toMatch(/browser/);
+    expect(opencodeCapabilityProblem("verify", ["read_files", "browser_read"])).toMatch(/browser/);
+  });
+
+  it("lets Implement edit its folder, and asks before every shell command", () => {
+    expect(opencodePermission(["read_files", "write_files", "bash"])).toMatchObject({ "*": "deny", edit: "allow", bash: "ask", external_directory: "deny", webfetch: "deny" });
+    expect(opencodePermission(["read_files"])).toMatchObject({ edit: "deny", bash: "deny" });
   });
 
   it("defines one agent with the stage's prompt and turn limit, and only the free provider", () => {
@@ -107,7 +116,13 @@ function scriptedClient(opts: {
   existing?: string[];
   events?: (sessionID: string, call: number) => OpencodeEvent[];
 }) {
-  const calls = { prompts: [] as { text: string; agent: string; model: unknown; format: unknown }[], aborts: 0, creates: 0, gets: [] as string[] };
+  const calls = {
+    prompts: [] as { text: string; agent: string; model: unknown; format: unknown }[],
+    aborts: 0,
+    creates: 0,
+    gets: [] as string[],
+    replies: [] as { requestID: string; reply: string; message?: string }[],
+  };
   const queue: OpencodeEvent[] = [];
   let wake = () => {};
   const client: OpencodeClient = {
@@ -135,6 +150,12 @@ function scriptedClient(opts: {
       },
       abort: async () => {
         calls.aborts++;
+        return { data: true };
+      },
+    },
+    permission: {
+      reply: async (p) => {
+        calls.replies.push(p);
         return { data: true };
       },
     },
@@ -174,12 +195,29 @@ function request(over: Partial<StageRequest> = {}): StageRequest {
 const part = (sessionID: string, p: Record<string, unknown>): OpencodeEvent => ({ type: "message.part.updated", properties: { part: { sessionID, ...p } } });
 const answer = { status: "done", summary: "s", output_markdown: "# Research" };
 
-function executor(script: ReturnType<typeof scriptedClient>, allowed = [MODEL]) {
+function executor(script: ReturnType<typeof scriptedClient>, allowed = [MODEL], leftovers: { env?: number[]; orphans?: number[] } = {}) {
   const server = { url: "http://127.0.0.1:1", close: vi.fn(async () => {}) };
   const startServer = vi.fn(async () => server);
-  const exec = new OpencodeExecutor({ root: tempDir(), allowedModels: allowed, startServer, client: () => script.client });
-  return { exec, startServer, server };
+  const dirs: string[] = [];
+  const processes = {
+    withEnv: vi.fn(() => leftovers.env ?? []),
+    orphansIn: vi.fn(() => leftovers.orphans ?? []),
+    stop: vi.fn(async (pids: number[]) => pids.length),
+  };
+  const exec = new OpencodeExecutor({
+    root: tempDir(),
+    allowedModels: allowed,
+    startServer,
+    client: (_url, dir) => (dirs.push(dir), script.client),
+    processes,
+  });
+  return { exec, startServer, server, dirs, processes };
 }
+
+const asked = (s: string, id: string, permission: string, command: string): OpencodeEvent => ({
+  type: "permission.asked",
+  properties: { id, sessionID: s, permission, patterns: [command], metadata: { command } },
+});
 
 describe("OpencodeExecutor", () => {
   it("runs a stage to a structured answer, with its events, turns and tokens", async () => {
@@ -271,6 +309,81 @@ describe("OpencodeExecutor", () => {
   });
 });
 
+describe("OpencodeExecutor in Implement", () => {
+  const implement = (over: Partial<StageRequest> = {}) => {
+    const worktree = tempDir();
+    return request({ stage: "implement", workDir: worktree, writableDirs: [worktree], capabilities: ["read_files", "write_files", "bash"], ...over });
+  };
+
+  it("works in the one folder it may write, e.g. a research card's work/", async () => {
+    const runDir = tempDir();
+    const t = executor(scriptedClient({ replies: [{ structured: answer }] }));
+    await t.exec.runStage(request({ stage: "implement", workDir: runDir, writableDirs: [join(runDir, "work")], capabilities: ["read_files", "write_files"] }));
+    expect(t.dirs).toEqual([join(runDir, "work")]);
+    expect((t.startServer.mock.calls[0] as unknown as [{ cwd: string }])[0].cwd).toBe(join(runDir, "work"));
+    expect(await t.exec.runStage(request({ stage: "implement", writableDirs: ["/a", "/b"], capabilities: ["read_files", "write_files"] }))).toMatchObject({
+      outcome: "error",
+      errors: [expect.stringMatching(/exactly one folder/)],
+    });
+  });
+
+  it("answers OpenCode's shell questions with the stop list, and stops the card on an outward one", async () => {
+    let release = () => {};
+    const script = scriptedClient({
+      replies: [
+        () =>
+          new Promise((resolve) => {
+            release = () => resolve({ error: { name: "MessageAbortedError", data: { message: "Aborted" } } });
+          }),
+      ],
+      events: (s) => [asked(s, "per_1", "bash", "npm test"), asked(s, "per_2", "bash", "git push origin HEAD")],
+    });
+    const t = executor(script);
+    const run = t.exec.runStage(implement());
+    await vi.waitFor(() => expect(script.calls.aborts).toBe(1));
+    release();
+    const res = await run;
+    expect(script.calls.replies).toEqual([
+      { requestID: "per_1", reply: "once" },
+      { requestID: "per_2", reply: "reject", message: "Tequio stopped this: git push sends commits to a remote. The person has been asked." },
+    ]);
+    expect(res).toMatchObject({ outcome: "blocked", blocked: { command: "git push origin HEAD", reason: "git push sends commits to a remote" } });
+    expect(res.blocked!.allowable).toBeUndefined(); // shell stops are never "Allow once"
+  });
+
+  it("refuses any other permission question", async () => {
+    let release = () => {};
+    const script = scriptedClient({
+      replies: [() => new Promise((resolve) => (release = () => resolve({ error: { name: "MessageAbortedError" } })))],
+      events: (s) => [asked(s, "per_9", "external_directory", "/etc")],
+    });
+    const run = executor(script).exec.runStage(implement());
+    await vi.waitFor(() => expect(script.calls.replies).toHaveLength(1));
+    release();
+    expect(script.calls.replies[0]).toMatchObject({ requestID: "per_9", reply: "reject" });
+    expect((await run).outcome).toBe("blocked");
+  });
+
+  it("stops what its shell left running, found by marker and by folder", async () => {
+    const t = executor(scriptedClient({ replies: [{ structured: answer }] }), [MODEL], { env: [501], orphans: [502, 501] });
+    const req = implement();
+    const res = await t.exec.runStage(req);
+    expect(res).toMatchObject({ outcome: "completed", stoppedProcesses: 2 });
+    const env = (t.startServer.mock.calls[0] as unknown as [{ env: Record<string, string> }])[0].env;
+    expect(env.TEQUIO_STAGE_RUN).toMatch(/^0007\.implement\.1\.\d+\.opencode\.[0-9a-f]{8}$/);
+    expect(t.processes.withEnv).toHaveBeenCalledWith([[`TEQUIO_STAGE_RUN=${env.TEQUIO_STAGE_RUN}`]]);
+    expect(t.processes.orphansIn).toHaveBeenCalledWith([req.writableDirs[0]], expect.any(Number));
+    expect(t.processes.stop).toHaveBeenCalledWith([501, 502]);
+  });
+
+  it("tells a code card's agent that its shell is checked, not sandboxed", () => {
+    const onOpencode = systemPromptFor("implement", "code", { executor: "opencode" });
+    expect(onOpencode).toContain("Tequio checks every shell command before it runs");
+    expect(onOpencode).not.toContain("Shell commands run in a sandbox");
+    expect(systemPromptFor("implement", "code")).toContain("Shell commands run in a sandbox");
+  });
+});
+
 describe("OpenCode events in logs", () => {
   it("shows finished tool calls, refusals, the answer and text", () => {
     const ev = (p: Record<string, unknown>) => ({ type: "message.part.updated", properties: { part: p } });
@@ -337,16 +450,21 @@ describe("OpenCode stages on a card", () => {
     expect(setStageExecutor(t.ctx, "7", "research", MODEL)).toBe(`Card 0007 research: ${MODEL}.`);
     expect(readCard(t.board.findCardPath("7")).fm.stages).toEqual({ research: { executor: "opencode", model: MODEL } });
     expect(() => setStageExecutor(t.ctx, "7", "research", "opencode/not-allowed")).toThrow(/not on opencode.models/);
-    expect(() => setStageExecutor(t.ctx, "7", "implement", MODEL)).toThrow(/can't run Implement/);
+    expect(setStageExecutor(t.ctx, "7", "implement", MODEL)).toBe(`Card 0007 implement: ${MODEL}.`);
+    expect(readCard(t.board.findCardPath("7")).fm.stages).toEqual({ research: { executor: "opencode", model: MODEL }, implement: { executor: "opencode", model: MODEL } });
+    setStageExecutor(t.ctx, "7", "implement", "claude");
     setStageExecutor(t.ctx, "7", "research", "claude");
     expect(readCard(t.board.findCardPath("7")).fm.stages).toBeNull();
 
     writeCard(t.board, NO_GATE.replace("id: 0007", "id: 0008").replace("type: research", "type: browse"), "0008-b.card.md");
-    expect(() => setStageExecutor(t.ctx, "8", "research", MODEL)).toThrow(/browse card: OpenCode only runs stages that read and search/);
+    expect(() => setStageExecutor(t.ctx, "8", "research", MODEL)).toThrow(/browse card: OpenCode can't run stages that use the browser/);
+    writeCard(t.board, NO_GATE.replace("id: 0007", "id: 0009").replace("type: research", "type: code"), "0009-c.card.md");
+    expect(setStageExecutor(t.ctx, "9", "implement", MODEL)).toBe(`Card 0009 implement: ${MODEL}.`);
+    expect(() => setStageExecutor(t.ctx, "9", "verify", MODEL)).toThrow(/only in Implement; verify here needs the shell/);
   });
 
-  it("refuses OpenCode for Implement and unlisted models in config.yaml", () => {
-    expect(() => parseConfig("stages:\n  implement: { executor: opencode, model: opencode/glm-5.3-flash-free }\n")).toThrow(/can't run Implement/);
+  it("allows OpenCode for any stage in config.yaml, but only listed models", () => {
+    expect(parseConfig("stages:\n  implement: { executor: opencode, model: opencode/glm-5.3-flash-free }\n").stages.implement.executor).toBe("opencode");
     expect(() => parseConfig("stages:\n  research: { executor: opencode, model: opencode/paid-model }\n")).toThrow(/not on opencode.models/);
     expect(parseConfig("stages:\n  research: { executor: opencode, model: opencode/big-pickle }\n").stages.research.executor).toBe("opencode");
     expect(() => parseConfig("opencode:\n  models: [glm]\n")).toThrow(/opencode\/<model-id>/);

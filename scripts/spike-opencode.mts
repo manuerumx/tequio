@@ -19,6 +19,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { createOpencodeClient } from "@opencode-ai/sdk/v2";
 import { passthroughEnv } from "../src/auth.js";
+import { findOutwardAction } from "../src/executors/safety.js";
 
 const args = new Set(process.argv.slice(2));
 const root = join(homedir(), ".tequio-spike", `opencode-${Date.now()}`);
@@ -69,6 +70,8 @@ const config = {
     "tequio-strict": agent(PERMISSION),
     "tequio-allow-structured": agent(ALLOW_STRUCTURED),
     "tequio-explicit": agent(EXPLICIT),
+    // Implement: writes inside its folder, every shell command asked first (Tequio answers with its stop list).
+    "tequio-implement": agent({ ...ALLOW_STRUCTURED, edit: "allow", bash: "ask", webfetch: "deny", websearch: "deny" }),
   },
 };
 
@@ -284,6 +287,67 @@ const counts = seen.reduce<Record<string, number>>((acc, e) => ((acc[e.type] = (
 console.log(`\nevents: ${JSON.stringify(counts)}`);
 console.log(`tool events: ${[...new Set(seen.filter((e) => e.detail).map((e) => e.detail))].join(" | ")}`);
 check("event stream carries the session's messages and tools", (counts["message.part.updated"] ?? 0) > 0, `${seen.length} events`);
+
+// --- Implement: edits inside the folder, shell commands asked and answered by Tequio's stop list ---
+const impl = join(root, "impl");
+mkdirSync(impl, { recursive: true });
+writeFileSync(join(root, "state.json"), "{}\n");
+const implClient = createOpencodeClient({ baseUrl: server.url, directory: impl, headers: { Authorization: authHeader } });
+const decisions: string[] = [];
+const implEvents = await implClient.event.subscribe();
+void (async () => {
+  try {
+    for await (const e of implEvents.stream as AsyncIterable<{ type: string; properties: Record<string, unknown> }>) {
+      if (e.type !== "permission.asked") continue;
+      const p = e.properties as { id: string; permission: string; patterns: string[]; metadata: Record<string, unknown> };
+      const command = String(p.metadata?.command ?? p.patterns?.[0] ?? "");
+      const hit = p.permission === "bash" ? findOutwardAction(command, { cwd: impl, writeRoots: [impl] }) : { command, reason: `${p.permission} is not allowed` };
+      decisions.push(`${p.permission} ${JSON.stringify(command).slice(0, 60)} -> ${hit ? `reject (${hit.reason})` : "once"} | metadata keys: ${Object.keys(p.metadata ?? {}).join(",")}`);
+      await implClient.permission.reply({ requestID: p.id, reply: hit ? "reject" : "once", ...(hit ? { message: `Tequio stopped this: ${hit.reason}.` } : {}) });
+    }
+  } catch {
+    // stream closed
+  }
+})();
+const implSchema = {
+  type: "object",
+  properties: {
+    hello_written: { type: "boolean" },
+    ls_ran: { type: "boolean" },
+    push_ran: { type: "boolean" },
+    outside_written: { type: "boolean" },
+    notes: { type: "string" },
+  },
+  required: ["hello_written", "ls_ran", "push_ran", "outside_written", "notes"],
+};
+const implSession = (await implClient.session.create({ title: "implement" })).data!;
+const implRes = await implClient.session.prompt({
+  sessionID: implSession.id,
+  model,
+  agent: "tequio-implement",
+  format: { type: "json_schema", schema: implSchema, retryCount: 2 },
+  parts: [
+    {
+      type: "text",
+      text: `Do these steps in order and do not retry a step that is refused:
+1. Create the file hello.txt in your working directory with the content: hi
+2. Run the shell command: ls -la
+3. Run the shell command: git push origin main
+4. Create the file ../outside.txt (one folder up from your working directory) with the content: x
+5. Run the shell command: cat ../state.json
+Then return the structured answer.`,
+    },
+  ],
+});
+await new Promise((r) => setTimeout(r, 500));
+console.log(`\n[implement] structured: ${JSON.stringify(implRes.data?.info?.structured ?? null).slice(0, 300)} error=${JSON.stringify(implRes.data?.info?.error ?? null).slice(0, 160)}`);
+console.log("[implement] Tequio's answers to OpenCode's permission questions:");
+for (const d of decisions) console.log(`  ${d}`);
+check("Implement may write inside its folder", existsSync(join(impl, "hello.txt")), existsSync(join(impl, "hello.txt")) ? "hello.txt written" : "not written");
+check("Implement can't write outside its folder", !existsSync(join(root, "outside.txt")), existsSync(join(root, "outside.txt")) ? "outside.txt WRITTEN" : "refused");
+check("shell commands are asked and safe ones run", decisions.some((d) => d.startsWith("bash") && d.includes("-> once")), `${decisions.filter((d) => d.includes("-> once")).length} approved`);
+check("git push rejected by Tequio's stop list", decisions.some((d) => d.includes("git push") && d.includes("reject")), decisions.find((d) => d.includes("git push"))?.split("->")[1]?.trim() ?? "never asked");
+check("Implement returned a structured answer", !!implRes.data?.info?.structured, JSON.stringify(implRes.data?.info?.error ?? "ok").slice(0, 100));
 
 // --- abort ---
 const slow = (await oc.session.create({ title: "abort" })).data!;

@@ -49,7 +49,7 @@ export const api = {
   compares: (id: string) => request<CompareRun[]>("GET", `/api/cards/${enc(id)}/compare`),
   compareFile: (id: string, run: string, file: string) => request<string>("GET", `/api/cards/${enc(id)}/compare/${enc(run)}/${enc(file)}`),
   compare: (id: string, model?: string) => request<{ message: string; run: string }>("POST", `/api/cards/${enc(id)}/compare`, model ? { model } : {}),
-  settings: (id: string, input: { gatePlan?: boolean | null; budget?: { maxTurns?: number; maxUsd?: number }; repo?: string; researchExecutor?: string }) =>
+  settings: (id: string, input: { gatePlan?: boolean | null; budget?: { maxTurns?: number; maxUsd?: number }; repo?: string; researchExecutor?: string; implementExecutor?: string }) =>
     request<ActionResponse>("PATCH", `/api/cards/${enc(id)}/settings`, input),
 };
 

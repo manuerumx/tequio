@@ -6,7 +6,7 @@ import { ActionPanel, type Notify } from "./ActionPanel";
 import { Markdown, Notice } from "./bits";
 import { LogTail } from "./LogTail";
 import { CompareTab } from "./CompareTab";
-import { BudgetEditor, GateToggle, RepoPicker, ResearchExecutorPicker } from "./Settings";
+import { BudgetEditor, GateToggle, RepoPicker, StageExecutorPicker } from "./Settings";
 
 type Tab = "card" | "outputs" | "progress" | "log" | "compare";
 
@@ -260,7 +260,13 @@ export function Drawer(props: {
                     <RepoPicker card={detail} repos={props.repos} notify={props.notify} />
                   )}
                   {(detail.type === "research" || detail.type === "code") && (
-                    <ResearchExecutorPicker card={detail} models={props.opencodeModels} notify={props.notify} />
+                    <>
+                      <StageExecutorPicker card={detail} stage="research" models={props.opencodeModels} notify={props.notify} />
+                      <StageExecutorPicker card={detail} stage="implement" models={props.opencodeModels} notify={props.notify} />
+                      {detail.implementExecutor !== "claude" && detail.type === "code" && (
+                        <p className="muted small">OpenCode's shell isn't sandboxed: Tequio checks each command against its stop list, but there is no network block or read protection.</p>
+                      )}
+                    </>
                   )}
                   <GateToggle card={detail} defaultOn={props.defaultGatePlan} notify={props.notify} />
                   {detail.waitingFor !== "budget" && <BudgetEditor card={detail} notify={props.notify} />}

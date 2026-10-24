@@ -47,15 +47,18 @@ export function BudgetEditor({ card, notify, submitLabel = "Save budget" }: { ca
   );
 }
 
-/** Who runs a card's Research: Claude, or one of the allowed free OpenCode models. */
-export function ResearchExecutorPicker({ card, models, notify }: { card: CardView; models: string[]; notify: Notify }) {
+/** Who runs one stage of a card: Claude, or one of the allowed free OpenCode models. */
+export function StageExecutorPicker({ card, stage, models, notify }: { card: CardView; stage: "research" | "implement"; models: string[]; notify: Notify }) {
+  const value = stage === "research" ? card.researchExecutor : card.implementExecutor;
   return (
     <label className="repo-picker">
-      Research runs on
+      {stage === "research" ? "Research" : "Implement"} runs on
       <select
-        value={card.researchExecutor}
+        value={value}
         onChange={(e) =>
-          api.settings(card.id, { researchExecutor: e.target.value }).then((r) => notify(r.message, "ok"), (err: Error) => notify(err.message, "error"))
+          api
+            .settings(card.id, stage === "research" ? { researchExecutor: e.target.value } : { implementExecutor: e.target.value })
+            .then((r) => notify(r.message, "ok"), (err: Error) => notify(err.message, "error"))
         }
       >
         <option value="claude">Claude</option>
@@ -64,9 +67,7 @@ export function ResearchExecutorPicker({ card, models, notify }: { card: CardVie
             {m.replace(/^opencode\//, "OpenCode · ")}
           </option>
         ))}
-        {card.researchExecutor !== "claude" && !models.includes(card.researchExecutor) && (
-          <option value={card.researchExecutor}>{card.researchExecutor} (not allowed)</option>
-        )}
+        {value !== "claude" && !models.includes(value) && <option value={value}>{value} (not allowed)</option>}
       </select>
     </label>
   );

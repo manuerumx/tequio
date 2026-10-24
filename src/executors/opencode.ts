@@ -13,26 +13,37 @@ import { dirname, join } from "node:path";
 import { createOpencodeClient } from "@opencode-ai/sdk/v2";
 import { passthroughEnv } from "../auth.js";
 import { TequioError } from "../types.js";
-import { descendants, stopProcesses } from "./processes.js";
+import { descendants, orphansIn, processesWithEnv, stopProcesses } from "./processes.js";
+import type { Stage } from "../types.js";
+import { findOutwardAction, type OutwardAction } from "./safety.js";
 import type { Capability, Executor, StageRequest, StageResult } from "./types.js";
 
-/** What OpenCode stages may do: read their folder, search and fetch the web. */
-const OPENCODE_CAPABILITIES: Capability[] = ["read_files", "web_search", "web_fetch"];
+/**
+ * What OpenCode stages may do: read, search and fetch everywhere; write their
+ * folder and use the shell in Implement only. Never the browser.
+ */
+const OPENCODE_CAPABILITIES: Capability[] = ["read_files", "web_search", "web_fetch", "write_files", "bash"];
 
 /** The agent Tequio defines for each stage. */
 export const OPENCODE_AGENT = "tequio";
 
-export function opencodeCapabilityProblem(capabilities: Capability[]): string | null {
+export function opencodeCapabilityProblem(stage: Stage, capabilities: Capability[]): string | null {
   const extra = capabilities.filter((c) => !OPENCODE_CAPABILITIES.includes(c));
-  return extra.length ? `OpenCode only runs stages that read and search; this one also needs ${extra.join(", ")}.` : null;
+  if (extra.length) return `OpenCode can't run stages that use the browser; this one also needs ${extra.join(", ")}.`;
+  if (stage !== "implement" && (capabilities.includes("bash") || capabilities.includes("write_files"))) {
+    return `OpenCode writes and runs shell commands only in Implement; ${stage} here needs ${capabilities.includes("bash") ? "the shell" : "to write"}.`;
+  }
+  return null;
 }
 
 /**
  * Everything denied except what the stage needs. The catch-all would also
  * remove OpenCode's StructuredOutput tool, the only way to return the stage's
  * answer, so it is allowed by name (the spike found it missing otherwise).
+ * Edits stay inside the stage's folder (external_directory). Shell commands
+ * are asked, and Tequio answers each one with its stop list.
  */
-export function opencodePermission(capabilities: Capability[]): Record<string, "allow" | "deny"> {
+export function opencodePermission(capabilities: Capability[]): Record<string, "allow" | "deny" | "ask"> {
   const has = (c: Capability) => capabilities.includes(c);
   return {
     "*": "deny",
@@ -43,8 +54,8 @@ export function opencodePermission(capabilities: Capability[]): Record<string, "
     webfetch: has("web_fetch") ? "allow" : "deny",
     websearch: has("web_search") ? "allow" : "deny",
     external_directory: "deny",
-    edit: "deny",
-    bash: "deny",
+    edit: has("write_files") ? "allow" : "deny",
+    bash: has("bash") ? "ask" : "deny",
     task: "deny",
     doom_loop: "deny",
     StructuredOutput: "allow",
@@ -75,7 +86,7 @@ export function opencodeConfig(opts: { systemPrompt: string; steps: number; capa
  * OpenCode config, data, state and cache folder under `root`; and OpenCode's
  * own switches for Claude Code's CLAUDE.md, skills, plugins and updates off.
  */
-export function opencodeServerEnv(opts: { root: string; password: string; config: Record<string, unknown> }): Record<string, string> {
+export function opencodeServerEnv(opts: { root: string; password: string; config: Record<string, unknown>; stageRun?: string }): Record<string, string> {
   return {
     ...passthroughEnv(),
     XDG_CONFIG_HOME: join(opts.root, "config"),
@@ -94,6 +105,8 @@ export function opencodeServerEnv(opts: { root: string; password: string; config
     OPENCODE_SERVER_USERNAME: "opencode",
     OPENCODE_SERVER_PASSWORD: opts.password,
     OPENCODE_CONFIG_CONTENT: JSON.stringify(opts.config),
+    // Inherited by every shell command the stage runs, so leftovers can be found and stopped.
+    ...(opts.stageRun ? { TEQUIO_STAGE_RUN: opts.stageRun } : {}),
   };
 }
 
@@ -186,6 +199,7 @@ export interface OpencodeClient {
     abort(p: { sessionID: string }): Reply<boolean>;
   };
   event: { subscribe(): Promise<{ stream: AsyncIterable<OpencodeEvent> }> };
+  permission: { reply(p: { requestID: string; reply: "once" | "reject"; message?: string }): Reply<boolean> };
 }
 export interface OpencodeEvent {
   type: string;
@@ -215,6 +229,11 @@ export class OpencodeExecutor implements Executor {
       /** Injected in tests. */
       startServer?: (o: { env: Record<string, string>; cwd: string }) => Promise<OpencodeServer>;
       client?: (url: string, directory: string, authorization: string) => OpencodeClient;
+      processes?: {
+        withEnv: (groups: string[][]) => number[];
+        orphansIn: (dirs: string[], withinSeconds: number) => number[];
+        stop: (pids: number[]) => Promise<number>;
+      };
     },
   ) {}
 
@@ -227,8 +246,28 @@ export class OpencodeExecutor implements Executor {
       errors,
       ...extra,
     });
-    const capabilityProblem = opencodeCapabilityProblem(req.capabilities);
+    const capabilityProblem = opencodeCapabilityProblem(req.stage, req.capabilities);
     if (capabilityProblem) return result("error", [capabilityProblem]);
+    // A stage that writes works inside the one folder it may write (a code card's worktree, a
+    // research card's work/); earlier outputs are in its prompt. Otherwise it reads its own folder.
+    if (req.capabilities.includes("write_files") && req.writableDirs.length !== 1) {
+      return result("error", ["OpenCode stages that write need exactly one folder to write in."]);
+    }
+    const dir = req.capabilities.includes("write_files") ? req.writableDirs[0]! : req.workDir;
+    const stageRun = `${req.cardId}.${req.stage}.${req.attempt}.${process.pid}.opencode.${randomBytes(4).toString("hex")}`;
+    const startedAt = Date.now();
+    const res = await this.runSession(req, dir, stageRun, result);
+    // The sandbox-free shell may have left a dev server or the like running; stop it.
+    const stopped = await this.stopLeftovers(stageRun, dir, startedAt);
+    return stopped ? { ...res, stoppedProcesses: stopped } : res;
+  }
+
+  private async runSession(
+    req: StageRequest,
+    dir: string,
+    stageRun: string,
+    result: (outcome: StageResult["outcome"], errors: string[], extra?: Partial<StageResult>) => StageResult,
+  ): Promise<StageResult> {
     if (!this.opts.allowedModels.includes(req.model)) {
       return result("error", [`${req.model} is not on opencode.models in config.yaml.`]);
     }
@@ -236,7 +275,7 @@ export class OpencodeExecutor implements Executor {
 
     const password = randomBytes(24).toString("base64url");
     const config = opencodeConfig({ systemPrompt: req.systemPrompt, steps: req.limits.maxTurns, capabilities: req.capabilities });
-    const env = opencodeServerEnv({ root: this.opts.root, password, config });
+    const env = opencodeServerEnv({ root: this.opts.root, password, config, stageRun });
     for (const dir of ["config", "data", "state", "cache"]) mkdirSync(join(this.opts.root, dir), { recursive: true });
     const authorization = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`;
 
@@ -246,6 +285,7 @@ export class OpencodeExecutor implements Executor {
     let lastText: string | undefined;
     let sessionID = req.resume?.sessionId;
     let server: OpencodeServer | undefined;
+    let blocked: OutwardAction | undefined;
     let stopEvents = () => {};
     const tally = (extra: Partial<StageResult>) => {
       const sum = [...tokens.values()].reduce((a, t) => ({ input: a.input + t.input, output: a.output + t.output }), { input: 0, output: 0 });
@@ -253,10 +293,10 @@ export class OpencodeExecutor implements Executor {
     };
 
     try {
-      server = await (this.opts.startServer ?? ((o) => startOpencodeServer({ binary: opencodeBinary(), ...o })))({ env, cwd: req.workDir });
+      server = await (this.opts.startServer ?? ((o) => startOpencodeServer({ binary: opencodeBinary(), ...o })))({ env, cwd: dir });
       const client =
-        this.opts.client?.(server.url, req.workDir, authorization) ??
-        (createOpencodeClient({ baseUrl: server.url, directory: req.workDir, headers: { Authorization: authorization } }) as unknown as OpencodeClient);
+        this.opts.client?.(server.url, dir, authorization) ??
+        (createOpencodeClient({ baseUrl: server.url, directory: dir, headers: { Authorization: authorization } }) as unknown as OpencodeClient);
 
       // Free models come and go: the model must still be offered, and still free.
       const providers = (await client.config.providers()).data?.providers ?? [];
@@ -287,6 +327,7 @@ export class OpencodeExecutor implements Executor {
             if (!listening) break;
             if (NOISE.has(e.type) || sessionOf(e) !== ownSession) continue;
             req.onEvent(e);
+            if (e.type === "permission.asked") void this.answerPermission(client, e, dir, (action) => (blocked ??= action), ownSession);
             const part = e.properties?.part as { type?: string; id?: string; text?: string; time?: { end?: number } } | undefined;
             if (part?.type === "step-start" && part.id) steps.add(part.id);
             if (part?.type === "text" && part.time?.end && part.text?.trim()) lastText = part.text;
@@ -324,6 +365,7 @@ export class OpencodeExecutor implements Executor {
         }
         const info = reply.data?.info;
         const reported = info?.cost ? { reportedCostUsd: info.cost } : {};
+        if (blocked) return result("blocked", [`Stopped before: ${blocked.command} (${blocked.reason})`], tally({ blocked, ...reported }));
         if (req.signal.aborted || info?.error?.name === "MessageAbortedError") return result("cancelled", ["Cancelled."], tally(reported));
         if (info?.structured !== undefined) return result("completed", [], tally({ output: info.structured, ...reported }));
         if (steps.size >= req.limits.maxTurns) return result("turns_exhausted", [`Used ${steps.size} of ${req.limits.maxTurns} turns.`], tally(reported));
@@ -338,5 +380,42 @@ export class OpencodeExecutor implements Executor {
       stopEvents();
       await server?.close();
     }
+  }
+
+  /**
+   * OpenCode asks before each shell command (bash: "ask"); Tequio answers
+   * with the same stop list Claude stages use. A safe command runs once; an
+   * outward one is refused and the stage stops, so the card waits for the
+   * person. Any other question is refused.
+   */
+  private async answerPermission(
+    client: OpencodeClient,
+    e: OpencodeEvent,
+    dir: string,
+    onBlocked: (action: OutwardAction) => void,
+    sessionID: string,
+  ): Promise<void> {
+    const p = (e.properties ?? {}) as { id?: string; permission?: string; patterns?: string[]; metadata?: Record<string, unknown> };
+    if (!p.id) return;
+    const command = String(p.metadata?.command ?? p.patterns?.[0] ?? "");
+    const hit =
+      p.permission === "bash"
+        ? findOutwardAction(command, { cwd: dir, writeRoots: [dir] })
+        : { command: `${p.permission} ${command}`.trim(), reason: `${p.permission} isn't allowed in Tequio stages` };
+    if (!hit) {
+      await client.permission.reply({ requestID: p.id, reply: "once" });
+      return;
+    }
+    onBlocked(hit);
+    await client.permission.reply({ requestID: p.id, reply: "reject", message: `Tequio stopped this: ${hit.reason}. The person has been asked.` });
+    await client.session.abort({ sessionID });
+  }
+
+  /** Stop what the stage's shell left running: found by its environment marker and by its folder. */
+  private async stopLeftovers(stageRun: string, dir: string, startedAt: number): Promise<number> {
+    const p = this.opts.processes ?? { withEnv: processesWithEnv, orphansIn, stop: stopProcesses };
+    const seconds = Math.ceil((Date.now() - startedAt) / 1000) + 1;
+    const pids = new Set([...p.withEnv([[`TEQUIO_STAGE_RUN=${stageRun}`]]), ...p.orphansIn([dir], seconds)]);
+    return pids.size ? p.stop([...pids]) : 0;
   }
 }

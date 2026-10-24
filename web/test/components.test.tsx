@@ -33,6 +33,7 @@ function card(over: Partial<CardView> = {}): CardView {
     canAllowOnce: false,
     waitingForBrowser: null,
     researchExecutor: "claude",
+    implementExecutor: "claude",
     updatedAt: "2026-10-23T12:00:00Z",
     ...over,
   };

@@ -114,7 +114,12 @@ browser:
 
 ## OpenCode (experiment)
 
-A card's Research, and the Plan and Verify of research cards, can run on a **free** [OpenCode](https://opencode.ai) model instead of Claude. OpenCode can't run Implement, or any stage that writes, uses the shell or uses the browser.
+A card's stages can run on a **free** [OpenCode](https://opencode.ai) model instead of Claude, chosen per card. OpenCode can't run any stage that uses the browser, and it writes or uses the shell only in Implement. So the stages it can run are:
+
+- every stage of research cards
+- Research, Plan and Implement of code cards; their Verify, which runs the tests in the shell, stays on Claude
+
+Output quality depends on the model you pick; that's your call.
 
 ```yaml
 opencode:
@@ -125,10 +130,10 @@ opencode:
     - opencode/mimo-v2.6-flash-free      # same
 ```
 
-Pick it per card under Settings → "Research runs on", or in the card:
+Pick it per card under Settings → "Research runs on" / "Implement runs on", or in the card:
 
 ```yaml
-stages: { research: { executor: opencode, model: opencode/glm-5.3-flash-free } }
+stages: { research: { executor: opencode, model: opencode/glm-5.3-flash-free }, implement: { executor: opencode, model: opencode/deepseek-v4.1-flash-free } }
 ```
 
 - **Isolated.** Each OpenCode stage starts its own `opencode serve` from the pinned `opencode-ai` 1.19.4 in `node_modules`, never the `opencode` on your PATH.
@@ -137,6 +142,10 @@ stages: { research: { executor: opencode, model: opencode/glm-5.3-flash-free } }
   - Its config, data and sessions live in `.board/opencode/`, and only the free `opencode` provider is enabled.
   - Your own OpenCode settings, keys and background service, a repo's `opencode.json`, and Claude Code's `CLAUDE.md` and skills are never loaded.
 - **Permissions.** Everything is denied except reading the stage's folder, web search and fetch where the stage allows them, and OpenCode's `StructuredOutput` tool, which carries the stage's answer. The answer has the same shape as on Claude.
+- **Implement on OpenCode** works inside the one folder it may write: a code card's worktree, or a research card's `work/`. Edits outside it are refused.
+  - **Every shell command is checked first.** OpenCode asks before each one, and Tequio answers with the same stop list it uses for Claude: safe commands run, while outward ones (`git push`, network tools, publishing, deletes outside the worktree) are refused and stop the card at Waiting.
+  - **But OpenCode's shell isn't in the OS sandbox,** so there's no network block, and the stop list doesn't stop reading files outside the worktree. Its environment still has no keys.
+  - Tequio still commits a code card's work, restores the worktree after Verify, and stops whatever the stage's shell left running.
 - **Free models only.** A model must be on the list and still free when the stage starts. Free models come and go. Cost is recorded as $0, and turns count against the card's budget.
 - **When it fails** (a model is gone, rate-limited, or gives no usable answer), the card waits with the error. **Retry** runs it again on OpenCode, and **Run on Claude** switches that stage of the card to Claude and starts it fresh. There's no automatic retry loop.
 - **If a model runs out of steps** without answering, Tequio asks it once more for the answer before giving up.
@@ -248,7 +257,7 @@ Two scripts spend real API credit and are only run by hand:
 - `scripts/spike-sandbox.mts` checks that the sandbox holds under Tequio's options (about $0.05).
 - `scripts/spike-browser.mts` checks the browser setup against a local test page (about $0.10).
 - `scripts/spike-opencode.mts` checks the OpenCode setup: isolation, password, permissions, structured answers, abort and resume. It's free: free models and synthetic prompts.
-- `scripts/live-check-m4.sh`, `scripts/live-check-m5.sh` and `scripts/live-check-m6.sh` set up a demo repo, a local test site and a board for each milestone's live check. Setting them up is free; running the cards is not.
+- `scripts/live-check-m4.sh`, `scripts/live-check-m5.sh`, `scripts/live-check-m6.sh` and `scripts/live-check-opencode-implement.sh` set up a demo repo, a local test site and a board for each milestone's live check. Setting them up is free; running the cards is not.
 
 - Server tests drive the Hono app through `app.request()`, with no network.
 - Web component tests (`web/test/`) run in jsdom.

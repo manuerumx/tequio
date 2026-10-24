@@ -23,6 +23,12 @@ export function runFileKind(name: string): RunFile["kind"] | null {
   return null;
 }
 
+/** "claude" or the "opencode/<model>" that runs a card's stage. */
+function executorOf(config: Config, card: Card, stage: "research" | "implement"): string {
+  const s = stageConfigFor(config, card.fm, stage);
+  return s.executor === "opencode" ? s.model : s.executor;
+}
+
 /** The run state, or null when there is none or it can't be read (the board still shows the card). */
 function stateOf(runDir: string) {
   try {
@@ -57,10 +63,8 @@ export function cardView(board: Board, config: Config, card: Card, state = state
     branch: state?.code?.branch ?? null,
     answerKind: fm.waiting_for === "answer" && state?.pending?.kind === "answer" ? state.pending.reason : null,
     canAllowOnce: fm.waiting_for === "answer" && state?.pending?.kind === "answer" && state.pending.reason === "blocked" && !!state.pending.allowable,
-    researchExecutor: (() => {
-      const research = stageConfigFor(config, fm, "research");
-      return research.executor === "opencode" ? research.model : research.executor;
-    })(),
+    researchExecutor: executorOf(config, card, "research"),
+    implementExecutor: executorOf(config, card, "implement"),
     waitingForBrowser: (fm.status === "ready" || (fm.status === "in_progress" && !running)) && nextStageNeedsBrowser(board, fm) ? browserHolder(board) : null,
     updatedAt: statSync(card.path).mtime.toISOString(),
   };

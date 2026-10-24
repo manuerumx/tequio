@@ -70,11 +70,15 @@ const BROWSER_RULES = `Rules for the browser:
 - Before anything that submits, sends, buys, books, posts or deletes, ask first with "needs_input" unless the card asks for exactly that action. Tequio also stops such clicks and key presses itself and asks the person; do not try to get around that. If the person allows the action once, you are told; do exactly that action, once.
 - Describe every element you act on in the tool's element field. Use browser_snapshot to read a page. Leave out filename: Tequio saves browser files for you.`;
 
-export function systemPromptFor(stage: Stage, type: CardType = "research"): string {
+/** The shell rule for code cards on OpenCode, whose shell has no sandbox; Tequio checks each command instead. */
+const OPENCODE_SHELL_RULE = `- Tequio checks every shell command before it runs and refuses outward or irreversible ones (git push, network tools, publishing, deleting outside the worktree). Don't reach the network or files outside the worktree from the shell, and don't try to get around the check.`;
+
+export function systemPromptFor(stage: Stage, type: CardType = "research", opts: { executor?: string } = {}): string {
   const repo = type === "code" || type === "mixed";
   const role = repo ? CODE_ROLES[stage] : type === "browse" ? BROWSE_ROLES[stage] : ROLES[stage];
   const mixed = type === "mixed" ? `\n\nThis card can also use the browser, for example to check a page the change affects (a dev server you start in the worktree is reachable on localhost).` : "";
-  const rules = [SAFETY_RULES, ...(repo ? [CODE_RULES] : []), ...(type === "browse" || type === "mixed" ? [BROWSER_RULES] : [])];
+  const codeRules = opts.executor === "opencode" ? CODE_RULES.replace(/^- Shell commands run in a sandbox.*$/m, OPENCODE_SHELL_RULE) : CODE_RULES;
+  const rules = [SAFETY_RULES, ...(repo ? [codeRules] : []), ...(type === "browse" || type === "mixed" ? [BROWSER_RULES] : [])];
   return `You are a stage agent in Tequio, which takes a task card through Research, Plan, Implement and Verify, one fresh session per stage.
 
 ${role}${mixed}

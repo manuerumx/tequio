@@ -151,13 +151,12 @@ export function parseConfig(text: string, source = "config.yaml"): Config {
 }
 
 /**
- * Why a stage can't run on OpenCode with this model, or null. OpenCode runs
- * only stages that read and search (never Implement, which writes), and only
- * models on opencode.models.
+ * Why a stage can't run on OpenCode with this model, or null: only models on
+ * opencode.models. (Which card types a stage may run for is checked when it
+ * runs: never with the browser, and the shell only in Implement.)
  */
 export function opencodeStageProblem(config: Config, stage: Stage, stageConfig: { executor: string; model: string }): string | null {
   if (stageConfig.executor !== "opencode") return null;
-  if (stage === "implement") return `${stage}: OpenCode can't run Implement; it only runs stages that read and search.`;
   if (!config.opencode.models.includes(stageConfig.model)) {
     return `${stage}: ${stageConfig.model} is not on opencode.models (allowed: ${config.opencode.models.join(", ") || "none"}).`;
   }

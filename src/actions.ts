@@ -246,7 +246,7 @@ export function setStageExecutor(ctx: ActionContext, id: string, stage: Stage, c
   }
   const problem = opencodeStageProblem(ctx.config, stage, { executor: choice === "claude" ? "claude" : "opencode", model: choice });
   if (problem) throw new TequioError(problem);
-  const capabilityProblem = choice === "claude" ? null : opencodeCapabilityProblem(STAGE_DEFINITIONS[stage].capabilities(fm.type));
+  const capabilityProblem = choice === "claude" ? null : opencodeCapabilityProblem(stage, STAGE_DEFINITIONS[stage].capabilities(fm.type));
   if (capabilityProblem) throw new TequioError(`Card ${fm.id} is a ${fm.type} card: ${capabilityProblem}`);
   const stages = { ...(fm.stages ?? {}) };
   if (choice === "claude" && ctx.config.stages[stage].executor === "claude") delete stages[stage];

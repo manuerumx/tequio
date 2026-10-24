@@ -43,6 +43,8 @@ export interface CardView {
   waitingForBrowser: string | null;
   /** Who runs the card's Research: "claude" or "opencode/<model>". */
   researchExecutor: string;
+  /** Who runs the card's Implement: "claude" or "opencode/<model>". */
+  implementExecutor: string;
   updatedAt: string;
 }
 
