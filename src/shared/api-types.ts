@@ -29,6 +29,8 @@ export interface CardView {
   running: boolean;
   /** Waiting or Review: the card is waiting on the person. */
   needsYou: boolean;
+  /** The body says more than the new-card template (see taskWritten). */
+  taskWritten: boolean;
   /** CLI equivalent of what the card needs next. */
   hint: string | null;
   /** Code cards: the repo, as written on the card. */

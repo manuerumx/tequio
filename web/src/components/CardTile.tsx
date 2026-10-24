@@ -44,6 +44,7 @@ export function CardTile({ card, selected, onOpen }: { card: CardView; selected:
         {badge && <span className="badge badge--attention">{badge}</span>}
         {card.status === "failed" && card.error && <span className="tile__error">{card.error}</span>}
         {card.waitingForBrowser && <span className="tile__note">Waiting for the browser</span>}
+        {!card.taskWritten && (card.status === "backlog" || card.status === "ready") && <span className="tile__note tile__note--warn">Task not written yet</span>}
         <span className="tile__spend" title={`${card.turns}/${card.budget.maxTurns} turns`}>
           <span className="meter" aria-hidden="true">
             <span className={`meter__fill${used >= 1 ? " meter__fill--full" : ""}`} style={{ width: `${Math.round(used * 100)}%` }} />

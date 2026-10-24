@@ -1,7 +1,7 @@
 import { useState } from "react";
-import type { ActionName, CardView, PrPreview } from "../../../src/shared/api-types";
+import type { ActionName, CardView, PrPreview, RunFile } from "../../../src/shared/api-types";
 import { api } from "../api";
-import { ConfirmButton, Markdown, Notice, TextAction } from "./bits";
+import { ConfirmButton, Markdown, Notice, TextAction, useFile } from "./bits";
 import { BudgetEditor } from "./Settings";
 
 export type Notify = (message: string, tone?: "ok" | "error") => void;
@@ -20,6 +20,23 @@ function LeftForYou({ card }: { card: CardView }) {
         ))}
       </ul>
     </div>
+  );
+}
+
+/** The output a gate asks you to decide on, shown above the buttons so you read it before you approve. */
+function GateDoc({ cardId, name, refreshKey }: { cardId: string; name: string; refreshKey: number }) {
+  const { text, error } = useFile(cardId, name, refreshKey);
+  return (
+    <section className="gate-doc" aria-label={name} data-testid="gate-doc">
+      <span className="gate-doc__name">{name}</span>
+      {error ? (
+        <Notice tone="error">{error}</Notice>
+      ) : text === null ? (
+        <p className="muted small">Loading…</p>
+      ) : (
+        <Markdown text={text} className="markdown--doc gate-doc__text" cardId={cardId} />
+      )}
+    </section>
   );
 }
 
@@ -80,9 +97,13 @@ function PrAction({ card, notify, label }: { card: CardView; notify: Notify; lab
   );
 }
 
-/** What the card needs from you right now, with the matching buttons. */
-export function ActionPanel({ card, notify }: { card: CardView; notify: Notify }) {
+/**
+ * What the card needs from you right now, with the matching buttons.
+ * `files`: the card's run files; at a gate, the output to decide on is shown inline.
+ */
+export function ActionPanel({ card, notify, files, refreshKey = 0 }: { card: CardView; notify: Notify; files?: RunFile[]; refreshKey?: number }) {
   const [busy, setBusy] = useState(false);
+  const doc = (name: string) => (files?.some((f) => f.name === name) ? <GateDoc cardId={card.id} name={name} refreshKey={refreshKey} /> : null);
   const run = async (fn: () => Promise<{ message: string }>): Promise<boolean> => {
     setBusy(true);
     try {
@@ -98,9 +119,11 @@ export function ActionPanel({ card, notify }: { card: CardView; notify: Notify }
   const act = (action: ActionName, text?: string) => run(() => api.action(card.id, action, text));
 
   if (card.status === "waiting" && card.waitingFor === "plan_approval") {
+    const plan = doc("plan.md");
     return (
       <div className="panel" data-testid="panel-plan">
-        <Notice tone="attention">The plan is ready for your approval. Read it under Outputs → plan.md.</Notice>
+        <Notice tone="attention">The plan is ready for your approval.{plan ? "" : " Read it under Outputs → plan.md."}</Notice>
+        {plan}
         <div className="panel__row">
           <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void act("approve")}>
             Approve plan
@@ -151,10 +174,14 @@ export function ActionPanel({ card, notify }: { card: CardView; notify: Notify }
     );
   }
   if (card.status === "waiting" && card.waitingFor === "verify") {
+    const findings = doc("verify.md");
     return (
       <div className="panel" data-testid="panel-verify">
-        <Notice tone="attention">{card.question} The findings are under Outputs → verify.md.</Notice>
+        <Notice tone="attention">
+          {card.question} {findings ? "The findings are below." : "The findings are under Outputs → verify.md."}
+        </Notice>
         <LeftForYou card={card} />
+        {findings}
         <TextAction label="Send it back to Implement" placeholder="What should change?" button="Send back" primary busy={busy} onSubmit={(t) => act("send-back", t)} />
         <div className="panel__row">
           <button type="button" className="btn" disabled={busy} onClick={() => void act("approve")}>
@@ -187,14 +214,22 @@ export function ActionPanel({ card, notify }: { card: CardView; notify: Notify }
     );
   }
   if (card.status === "review") {
+    const result = doc("result.md");
+    const read =
+      card.type === "code"
+        ? `Read ${result ? "the result below" : "result.md"} and branch.md under Outputs`
+        : result
+          ? "Read the result below"
+          : "Read result.md under Outputs";
     return (
       <div className="panel" data-testid="panel-review">
         <Notice tone="attention">
           {card.type === "code"
-            ? `Verify passed. Read result.md and branch.md under Outputs, then approve it or send it back. Approving removes the worktree and keeps ${card.branch ?? "the branch"} for you to merge.`
-            : "Verify passed. Read result.md under Outputs, then approve it or send it back."}
+            ? `Verify passed. ${read}, then approve it or send it back. Approving removes the worktree and keeps ${card.branch ?? "the branch"} for you to merge.`
+            : `Verify passed. ${read}, then approve it or send it back.`}
         </Notice>
         <LeftForYou card={card} />
+        {result}
         <div className="panel__row">
           <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void act("approve")}>
             Approve → Done
@@ -244,11 +279,23 @@ export function ActionPanel({ card, notify }: { card: CardView; notify: Notify }
     const to = card.status === "backlog" ? "ready" : "backlog";
     return (
       <div className="panel" data-testid={`panel-${card.status}`}>
-        <Notice tone="info">{card.status === "ready" ? "Queued. The dispatcher starts it when a slot is free." : "In the backlog. Move it to Ready to start it."}</Notice>
+        {card.taskWritten ? (
+          <Notice tone="info">{card.status === "ready" ? "Queued. The dispatcher starts it when a slot is free." : "In the backlog. Move it to Ready to start it."}</Notice>
+        ) : (
+          <Notice tone="attention">
+            {card.status === "ready"
+              ? "Queued, but the task isn't written yet, so the agents only have the title. Move it back to Backlog to write it first."
+              : "The task isn't written yet. Write the goal and acceptance criteria under Card below, then move it to Ready."}
+          </Notice>
+        )}
         <div className="panel__row">
-          <button type="button" className={`btn${to === "ready" ? " btn--primary" : ""}`} disabled={busy} onClick={() => void run(() => api.move(card.id, to))}>
-            {to === "ready" ? "Move to Ready" : "Back to Backlog"}
-          </button>
+          {to === "ready" && !card.taskWritten ? (
+            <ConfirmButton label="Move to Ready" confirm="Run it on the title alone?" busy={busy} variant="plain" onConfirm={() => void run(() => api.move(card.id, to))} />
+          ) : (
+            <button type="button" className={`btn${to === "ready" ? " btn--primary" : ""}`} disabled={busy} onClick={() => void run(() => api.move(card.id, to))}>
+              {to === "ready" ? "Move to Ready" : "Back to Backlog"}
+            </button>
+          )}
         </div>
       </div>
     );

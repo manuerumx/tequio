@@ -8,3 +8,13 @@ Describe the outcome you want.
 ## Context
 Links, constraints, files.
 `;
+
+const TEMPLATE_LINES = new Set(CARD_BODY_TEMPLATE.split("\n").map((l) => l.trim()));
+
+/** Whether the body says more than the template: false when it is empty or only the template's headings and hints. */
+export function taskWritten(body: string): boolean {
+  return body.split("\n").some((l) => {
+    const line = l.trim();
+    return line !== "" && line !== "-" && !TEMPLATE_LINES.has(line) && !/^#+\s/.test(line);
+  });
+}

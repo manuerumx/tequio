@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { RepoOption } from "../../../src/shared/api-types";
-import { CARD_BODY_TEMPLATE } from "../../../src/shared/templates";
+import { CARD_BODY_TEMPLATE, taskWritten } from "../../../src/shared/templates";
 import { api } from "../api";
 import type { Notify } from "./ActionPanel";
 
@@ -34,7 +34,7 @@ export function NewCardDialog({
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [title, setTitle] = useState("");
-  const [body, setBody] = useState(CARD_BODY_TEMPLATE);
+  const [body, setBody] = useState("");
   const [type, setType] = useState<NewType>("research");
   const [repo, setRepo] = useState(repos[0]?.label ?? "");
   const [ready, setReady] = useState(false);
@@ -53,6 +53,7 @@ export function NewCardDialog({
 
   const withRepo = type === "code" || type === "mixed";
   const needsRepo = withRepo && !repo;
+  const unwritten = !taskWritten(body);
 
   return (
     <dialog ref={ref} className="dialog" onClose={onClose} aria-labelledby="new-card-title">
@@ -66,7 +67,7 @@ export function NewCardDialog({
             .then((card) => {
               notify(`Created card ${card.id}${ready ? " in Ready" : ""}.`, "ok");
               setTitle("");
-              setBody(CARD_BODY_TEMPLATE);
+              setBody("");
               setReady(false);
               onCreated(card.id);
             }, (err: Error) => notify(err.message, "error"))
@@ -112,18 +113,23 @@ export function NewCardDialog({
         </label>
         <label>
           Task
-          <textarea rows={12} value={body} onChange={(e) => setBody(e.target.value)} />
+          <textarea rows={12} value={body} onChange={(e) => setBody(e.target.value)} placeholder={CARD_BODY_TEMPLATE} />
         </label>
         <label className="check">
           <input type="checkbox" checked={ready} onChange={(e) => setReady(e.target.checked)} />
           Add to Ready (the dispatcher starts it)
         </label>
+        {ready && unwritten && (
+          <p className="notice notice--attention" role="status">
+            The task is empty, so the agents would only have the title. Write the goal and acceptance criteria, or leave it in Backlog for now.
+          </p>
+        )}
         <div className="dialog__actions">
           <button type="button" className="btn" onClick={onClose}>
             Cancel
           </button>
           <button type="submit" className="btn btn--primary" disabled={busy || !title.trim() || needsRepo}>
-            Create card
+            {ready && unwritten ? "Create and run anyway" : "Create card"}
           </button>
         </div>
       </form>

@@ -1,5 +1,23 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+import { api } from "../api";
 import { renderMarkdown } from "../markdown";
+
+/** A run file's text, fetched again whenever refreshKey changes. */
+export function useFile(cardId: string, name: string | null, refreshKey: number): { text: string | null; error: string | null } {
+  const [state, setState] = useState<{ text: string | null; error: string | null }>({ text: null, error: null });
+  useEffect(() => {
+    if (!name) return setState({ text: null, error: null });
+    let live = true;
+    api.file(cardId, name).then(
+      (text) => live && setState({ text, error: null }),
+      (err: Error) => live && setState({ text: null, error: err.message }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [cardId, name, refreshKey]);
+  return state;
+}
 
 /** `cardId`: show that card's browser screenshots (browser/<file>.png) in the text. */
 export function Markdown({ text, className = "", cardId }: { text: string; className?: string; cardId?: string }) {

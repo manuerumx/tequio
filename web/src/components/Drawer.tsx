@@ -3,28 +3,12 @@ import type { CardDetail, RepoOption, RunFile } from "../../../src/shared/api-ty
 import { api, ApiError } from "../api";
 import { COLUMN_LABELS, timeAgo, usd, WAITING_LABELS } from "../format";
 import { ActionPanel, type Notify } from "./ActionPanel";
-import { Markdown, Notice } from "./bits";
+import { Markdown, Notice, useFile } from "./bits";
 import { LogTail } from "./LogTail";
 import { CompareTab } from "./CompareTab";
 import { BudgetEditor, GateToggle, RepoPicker, StageExecutorPicker } from "./Settings";
 
 type Tab = "card" | "outputs" | "progress" | "log" | "compare";
-
-function useFile(cardId: string, name: string | null, refreshKey: number): { text: string | null; error: string | null } {
-  const [state, setState] = useState<{ text: string | null; error: string | null }>({ text: null, error: null });
-  useEffect(() => {
-    if (!name) return setState({ text: null, error: null });
-    let live = true;
-    api.file(cardId, name).then(
-      (text) => live && setState({ text, error: null }),
-      (err: Error) => live && setState({ text: null, error: err.message }),
-    );
-    return () => {
-      live = false;
-    };
-  }, [cardId, name, refreshKey]);
-  return state;
-}
 
 function BodyEditor({ detail, notify }: { detail: CardDetail; notify: Notify }) {
   const [text, setText] = useState(detail.body);
@@ -242,7 +226,7 @@ export function Drawer(props: {
               </div>
             )}
           </dl>
-          <ActionPanel card={detail} notify={props.notify} />
+          <ActionPanel card={detail} files={detail.files} refreshKey={props.refreshKey} notify={props.notify} />
           <nav className="tabs" role="tablist" aria-label="Card views">
             {tabs.map((t) => (
               <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} className={`tab${tab === t.id ? " tab--on" : ""}`} onClick={() => setTab(t.id)}>

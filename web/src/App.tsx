@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { BoardResponse, CardView } from "../../src/shared/api-types";
+import { STATUS_ORDER, type BoardResponse, type CardView } from "../../src/shared/api-types";
 import { api, ApiError, subscribeBoard, type ConnectionState } from "./api";
 import type { Notify } from "./components/ActionPanel";
 import { Board } from "./components/Board";
@@ -95,7 +95,7 @@ export function App() {
       const before = cards.get(id);
       if (before) setCards((prev) => new Map(prev).set(id, { ...before, status: to }));
       api.move(id, to).then(
-        (r) => notify(r.message, "ok"),
+        (r) => notify(to === "ready" && before && !before.taskWritten ? `${r.message} Its task isn't written yet, so the agents only have the title.` : r.message, "ok"),
         (err: Error) => {
           if (before) setCards((prev) => new Map(prev).set(id, before));
           notify(err.message, "error");
@@ -106,7 +106,19 @@ export function App() {
   );
 
   const list = useMemo(() => [...cards.values()], [cards]);
-  const attention = list.filter((c) => c.needsYou).length;
+  // In board order, so the badge walks the Waiting column, then Review.
+  const needsYou = useMemo(
+    () =>
+      list
+        .filter((c) => c.needsYou)
+        .sort((a, b) => STATUS_ORDER.indexOf(a.status) - STATUS_ORDER.indexOf(b.status) || a.id.localeCompare(b.id)),
+    [list],
+  );
+  const attention = needsYou.length;
+  const openNextNeedsYou = () => {
+    const at = needsYou.findIndex((c) => c.id === selected);
+    open(needsYou[(at + 1) % needsYou.length]!.id);
+  };
 
   useEffect(() => {
     document.title = attention ? `(${attention}) Tequio` : "Tequio";
@@ -122,7 +134,11 @@ export function App() {
         <span className={`conn conn--${connection}`} role="status">
           {connection === "live" ? "Live" : connection === "connecting" ? "Connecting…" : "Offline"}
         </span>
-        {attention > 0 && <span className="badge badge--attention">{attention} need you</span>}
+        {attention > 0 && (
+          <button type="button" className="badge badge--attention badge--button" onClick={openNextNeedsYou} title="Open the next card that needs you">
+            {attention} need you
+          </button>
+        )}
         <span className="spacer" />
         <button type="button" className="btn btn--primary" onClick={() => setCreating(true)} disabled={!board}>
           New card

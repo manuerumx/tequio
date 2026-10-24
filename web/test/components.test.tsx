@@ -2,8 +2,10 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { DndContext } from "@dnd-kit/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { CardView } from "../../src/shared/api-types";
+import type { CardView, RunFile } from "../../src/shared/api-types";
+import { CARD_BODY_TEMPLATE, taskWritten } from "../../src/shared/templates";
 import { ActionPanel } from "../src/components/ActionPanel";
+import { Board } from "../src/components/Board";
 import { CardTile } from "../src/components/CardTile";
 import { CompareTab } from "../src/components/CompareTab";
 import { NewCardDialog } from "../src/components/NewCardDialog";
@@ -26,6 +28,7 @@ function card(over: Partial<CardView> = {}): CardView {
     gatePlanEffective: true,
     running: false,
     needsYou: false,
+    taskWritten: true,
     hint: null,
     repo: null,
     branch: null,
@@ -200,6 +203,42 @@ describe("ActionPanel", () => {
     expect(screen.getByRole("link", { name: "https://github.com/acme/demo/pull/42" }).getAttribute("rel")).toContain("noopener");
   });
 
+  const file = (name: string): RunFile => ({ name, kind: "output", size: 10, updatedAt: "2026-10-23T12:00:00Z" });
+  const serveText = (byUrl: Record<string, string>) =>
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => new Response(byUrl[url] ?? "", { status: 200, headers: { "content-type": "text/markdown" } })));
+
+  it("shows the plan above the approve button at the plan gate", async () => {
+    serveText({ "/api/cards/0007/files/plan.md": "## Plan\n1. Read the **docs**" });
+    render(<ActionPanel card={card({ status: "waiting", waitingFor: "plan_approval" })} files={[file("research.md"), file("plan.md")]} notify={() => {}} />);
+    await waitFor(() => expect(screen.getByText("docs").tagName).toBe("STRONG"));
+    const doc = screen.getByTestId("gate-doc");
+    const approve = screen.getByRole("button", { name: "Approve plan" });
+    expect(doc.compareDocumentPosition(approve) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByText(/under Outputs/)).toBeNull();
+  });
+
+  it("shows the result at Review, and points to Outputs when there is no result file", async () => {
+    serveText({ "/api/cards/0007/files/result.md": "Qdrant wins." });
+    const { unmount } = render(<ActionPanel card={card({ status: "review" })} files={[file("result.md")]} notify={() => {}} />);
+    expect(await screen.findByText("Qdrant wins.")).toBeTruthy();
+    expect(screen.getByText(/Read the result below, then approve it/)).toBeTruthy();
+    unmount();
+    render(<ActionPanel card={card({ status: "review" })} files={[]} notify={() => {}} />);
+    expect(screen.queryByTestId("gate-doc")).toBeNull();
+    expect(screen.getByText(/Read result.md under Outputs/)).toBeTruthy();
+  });
+
+  it("asks before moving a card with no written task to Ready", async () => {
+    const fetch = mockFetch({ message: "Card 0007 is ready.", card: card() });
+    render(<ActionPanel card={card({ status: "backlog", taskWritten: false })} notify={() => {}} />);
+    expect(screen.getByText(/The task isn't written yet/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Move to Ready" }));
+    expect(fetch).not.toHaveBeenCalled();
+    expect(screen.getByText("Run it on the title alone?")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/cards/0007/move", expect.anything()));
+  });
+
   it("shows no list when nothing is left for you", () => {
     render(<ActionPanel card={card({ status: "review" })} notify={() => {}} />);
     expect(screen.queryByTestId("left-for-you")).toBeNull();
@@ -287,12 +326,55 @@ describe("NewCardDialog", () => {
     expect(body).toMatchObject({ title: "Add CSV export", type: "code", repo: "~/Developer/notes-cli", ready: false });
   });
 
+  it("starts with an empty task, and warns before running a card that has none", () => {
+    render(<NewCardDialog open repos={[]} onClose={() => {}} onCreated={() => {}} notify={() => {}} />);
+    const task = screen.getByLabelText("Task") as HTMLTextAreaElement;
+    expect(task.value).toBe("");
+    expect(task.placeholder).toBe(CARD_BODY_TEMPLATE);
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Pick a host" } });
+    expect(screen.getByRole("button", { name: "Create card" })).toBeTruthy();
+    fireEvent.click(screen.getByLabelText(/Add to Ready/));
+    expect(screen.getByText(/The task is empty/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Create and run anyway" })).toHaveProperty("disabled", false);
+    fireEvent.change(task, { target: { value: "## Goal\nA cheap host for a static site." } });
+    expect(screen.queryByText(/The task is empty/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Create card" })).toBeTruthy();
+  });
+
   it("can't create a code card when no repo is allowed", () => {
     render(<NewCardDialog open repos={[]} onClose={() => {}} onCreated={() => {}} notify={() => {}} />);
     fireEvent.click(screen.getByLabelText("Code"));
     fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Fix it" } });
     expect(screen.getByText(/No repos are allowed yet/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Create card" })).toHaveProperty("disabled", true);
+  });
+});
+
+describe("Board", () => {
+  afterEach(() => localStorage.clear());
+
+  it("folds Done and Failed to a strip with their count, and remembers unfolding", () => {
+    const cards = [card({ id: "0001", status: "done" }), card({ id: "0002", status: "failed", error: "boom" })];
+    const { unmount } = render(<Board cards={cards} selectedId={null} onOpen={() => {}} onMove={() => {}} />);
+    expect(screen.queryByTestId("tile-0001")).toBeNull();
+    expect(screen.getByRole("button", { name: /Done/ }).getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(screen.getByRole("button", { name: /Done/ }));
+    expect(screen.getByTestId("tile-0001")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Fold Done" })).toBeTruthy();
+    unmount();
+    render(<Board cards={cards} selectedId={null} onOpen={() => {}} onMove={() => {}} />);
+    expect(screen.getByTestId("tile-0001")).toBeTruthy();
+    expect(screen.queryByTestId("tile-0002")).toBeNull();
+  });
+});
+
+describe("taskWritten", () => {
+  it("doesn't count the template, its headings or an empty body as a task", () => {
+    expect(taskWritten("")).toBe(false);
+    expect(taskWritten(CARD_BODY_TEMPLATE)).toBe(false);
+    expect(taskWritten("## Goal\n\n## Acceptance criteria\n- \n")).toBe(false);
+    expect(taskWritten(CARD_BODY_TEMPLATE.replace("Describe the outcome you want.", "Pick a vector DB."))).toBe(true);
+    expect(taskWritten("Just do it")).toBe(true);
   });
 });
 

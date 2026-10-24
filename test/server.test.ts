@@ -123,6 +123,7 @@ describe("cards API", () => {
       budget: { maxTurns: 60, maxUsd: 5 },
       running: false,
       needsYou: false,
+      taskWritten: true,
       hint: "tequio run 0007 (or a running tequio dispatch)",
     });
   });
@@ -135,6 +136,8 @@ describe("cards API", () => {
     expect(readCard(t.board.findCardPath("1")).body).toBe("## Goal\nPick one.\n");
     expect(t.onChange).toHaveBeenCalled();
     expect((await t.send("POST", "/api/cards", { title: "  " })).status).toBe(400);
+    // No body: the card gets the template, which doesn't count as a written task.
+    expect(await (await t.send("POST", "/api/cards", { title: "Pick a host" })).json()).toMatchObject({ id: "0002", taskWritten: false });
   });
 
   it("creates code cards only for repos on repos.allow, and lists those repos", async () => {

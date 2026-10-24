@@ -191,15 +191,17 @@ It writes `runs/<id>/compare/<time>/` with both outputs and `compare.md`. That f
 
 `tequio serve` runs the board and the dispatcher in one process on `http://127.0.0.1:4310` (`--port` to change). Open the link it prints; it contains a token that signs your browser in.
 
-- **Seven columns,** one per status. Drag a card between Backlog and Ready; nothing else can be dragged.
-- **Tiles** show the card's type, stage, spend against its budget, a dot while it runs, and a badge when it needs you. Code cards also show their repo and branch. The tab title counts cards that need you.
-- **The drawer** (click a card) has an action panel for the card's state:
+- **Seven columns,** one per status. Drag a card between Backlog and Ready; nothing else can be dragged. Done and Failed start folded to a narrow strip with their count; click one to unfold it, and the board remembers.
+- **Tiles** show the card's type, stage, spend against its budget, a dot while it runs, and a badge when it needs you. Code cards also show their repo and branch. A Backlog or Ready card whose body is still empty or only the template says "Task not written yet".
+- **What needs you.** The tab title counts the cards that need you, and the "N need you" button in the top bar opens them one after another, Waiting first, then Review. On load the board scrolls to the first of them, so a phone opens on that column.
+- **The drawer** (click a card) has an action panel for the card's state. At a gate it shows what you're deciding on, `plan.md`, `verify.md` or `result.md`, above the buttons:
   - approve or revise a plan
   - answer a question
   - raise a budget
   - approve at Review or send back
   - cancel a run
   - retry or reset a failed card
+  - move a card to Ready, asking first if its task isn't written
 
   Its tabs show the editable body, the rendered stage outputs (with `branch.md` and earlier attempts), PROGRESS.md, and a live tail of each stage's log. Settings hold the plan-gate toggle and the budget, plus a code card's repo while it's still in Backlog or Ready.
 - **Live updates** come over Server-Sent Events, so an edit to a card in your editor shows within a second. A 5-second rescan covers file events the OS drops.

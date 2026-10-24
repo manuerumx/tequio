@@ -7,6 +7,7 @@ import { bodyHash, effectiveBudget, readCard, stageConfigFor, type Card } from "
 import type { Config } from "../config.js";
 import { lockHeld } from "../fsutil.js";
 import type { CardDetail, CardView, RunFile, Stage } from "../shared/api-types.js";
+import { taskWritten } from "../shared/templates.js";
 import { STAGE_DEFINITIONS } from "../stages/definitions.js";
 import { leftForPerson, loadState } from "../state.js";
 import { prAvailability } from "../pr.js";
@@ -59,6 +60,7 @@ export function cardView(board: Board, config: Config, card: Card, state = state
     gatePlanEffective: fm.gate_plan ?? config.gates.plan,
     running,
     needsYou: fm.status === "waiting" || fm.status === "review",
+    taskWritten: taskWritten(card.body),
     hint: nextActionHint(fm),
     repo: fm.repo,
     branch: state?.code?.branch ?? null,
