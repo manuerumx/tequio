@@ -279,6 +279,12 @@ function spend(total: number, prior: number | undefined): { costUsd: number; ses
   return total >= prior ? { costUsd: total - prior, sessionCostUsd: total } : { costUsd: total, sessionCostUsd: prior + total };
 }
 
+/** Input (cached reads and writes included) and output tokens of a result. */
+function usageTokens(usage: SDKResultMessage["usage"]): { input: number; output: number } {
+  const u = usage as { input_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number; output_tokens?: number };
+  return { input: (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0), output: u.output_tokens ?? 0 };
+}
+
 export function mapResult(result: SDKResultMessage | undefined, ctx: RunContext = {}): StageResult {
   const base = {
     turns: result?.num_turns ?? 0,
@@ -286,6 +292,7 @@ export function mapResult(result: SDKResultMessage | undefined, ctx: RunContext 
     costReported: true,
     sessionId: result?.session_id ?? ctx.sessionId,
     partialText: ctx.lastText,
+    ...(result?.usage ? { tokens: usageTokens(result.usage) } : {}),
     ...(ctx.allowedOnce ? { allowedOnce: { command: ctx.allowedOnce.command, reason: ctx.allowedOnce.reason } } : {}),
   };
   if (ctx.authProblem) return { ...base, outcome: "error", errors: [ctx.authProblem] };

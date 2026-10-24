@@ -5,6 +5,7 @@ import type {
   BoardResponse,
   CardDetail,
   CardView,
+  CompareRun,
   LogLine,
   Stage,
 } from "../../src/shared/api-types";
@@ -45,7 +46,10 @@ export const api = {
   move: (id: string, to: "ready" | "backlog") => request<ActionResponse>("POST", `/api/cards/${enc(id)}/move`, { to }),
   action: (id: string, action: ActionName, text?: string) =>
     request<ActionResponse>("POST", `/api/cards/${enc(id)}/actions/${action}`, text === undefined ? {} : { text }),
-  settings: (id: string, input: { gatePlan?: boolean | null; budget?: { maxTurns?: number; maxUsd?: number }; repo?: string }) =>
+  compares: (id: string) => request<CompareRun[]>("GET", `/api/cards/${enc(id)}/compare`),
+  compareFile: (id: string, run: string, file: string) => request<string>("GET", `/api/cards/${enc(id)}/compare/${enc(run)}/${enc(file)}`),
+  compare: (id: string, model?: string) => request<{ message: string; run: string }>("POST", `/api/cards/${enc(id)}/compare`, model ? { model } : {}),
+  settings: (id: string, input: { gatePlan?: boolean | null; budget?: { maxTurns?: number; maxUsd?: number }; repo?: string; researchExecutor?: string }) =>
     request<ActionResponse>("PATCH", `/api/cards/${enc(id)}/settings`, input),
 };
 

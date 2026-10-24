@@ -100,6 +100,7 @@ export class FakeExecutor implements Executor {
       partialText: step.partialText,
       ...(step.blocked ? { blocked: step.blocked } : {}),
       ...(step.allowedOnce ? { allowedOnce: step.allowedOnce } : {}),
+      ...(step.tokens ? { tokens: step.tokens } : {}),
       errors: step.errors ?? (outcome === "cancelled" ? ["Cancelled."] : []),
     };
   }

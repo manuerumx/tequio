@@ -5,9 +5,10 @@ import { COLUMN_LABELS, timeAgo, usd, WAITING_LABELS } from "../format";
 import { ActionPanel, type Notify } from "./ActionPanel";
 import { Markdown, Notice } from "./bits";
 import { LogTail } from "./LogTail";
-import { BudgetEditor, GateToggle, RepoPicker } from "./Settings";
+import { CompareTab } from "./CompareTab";
+import { BudgetEditor, GateToggle, RepoPicker, ResearchExecutorPicker } from "./Settings";
 
-type Tab = "card" | "outputs" | "progress" | "log";
+type Tab = "card" | "outputs" | "progress" | "log" | "compare";
 
 function useFile(cardId: string, name: string | null, refreshKey: number): { text: string | null; error: string | null } {
   const [state, setState] = useState<{ text: string | null; error: string | null }>({ text: null, error: null });
@@ -150,6 +151,7 @@ export function Drawer(props: {
   refreshKey: number;
   defaultGatePlan: boolean;
   repos: RepoOption[];
+  opencodeModels: string[];
   onClose: () => void;
   notify: Notify;
 }) {
@@ -187,6 +189,7 @@ export function Drawer(props: {
     { id: "outputs", label: `Outputs${detail ? ` (${detail.files.filter((f) => f.kind === "output").length})` : ""}` },
     { id: "progress", label: "Progress" },
     { id: "log", label: "Log" },
+    ...(detail?.type === "research" ? [{ id: "compare" as const, label: "Compare" }] : []),
   ];
 
   return (
@@ -256,6 +259,9 @@ export function Drawer(props: {
                   {detail.type === "code" && (detail.status === "backlog" || detail.status === "ready") && (
                     <RepoPicker card={detail} repos={props.repos} notify={props.notify} />
                   )}
+                  {(detail.type === "research" || detail.type === "code") && (
+                    <ResearchExecutorPicker card={detail} models={props.opencodeModels} notify={props.notify} />
+                  )}
                   <GateToggle card={detail} defaultOn={props.defaultGatePlan} notify={props.notify} />
                   {detail.waitingFor !== "budget" && <BudgetEditor card={detail} notify={props.notify} />}
                   <p className="muted small">File: {detail.path}</p>
@@ -264,6 +270,7 @@ export function Drawer(props: {
             )}
             {tab === "outputs" && <Outputs detail={detail} refreshKey={props.refreshKey} />}
             {tab === "progress" && <Progress detail={detail} refreshKey={props.refreshKey} />}
+            {tab === "compare" && <CompareTab detail={detail} models={props.opencodeModels} notify={props.notify} refreshKey={props.refreshKey} />}
             {tab === "log" && <LogTail cardId={detail.id} stages={detail.logs} current={detail.status === "in_progress" ? detail.stage : null} />}
           </div>
         </>

@@ -8,18 +8,20 @@ import { runCard } from "../src/runner.js";
 import { createApp } from "../src/server/app.js";
 import { BoardWatcher, JsonlTail } from "../src/server/events.js";
 import { loadOrCreateToken } from "../src/server/security.js";
-import type { BoardResponse, CardDetail, CardView } from "../src/shared/api-types.js";
+import type { BoardResponse, CardDetail, CardView, CompareRun } from "../src/shared/api-types.js";
+import type { Executor } from "../src/executors/types.js";
+import type { ExecutorName } from "../src/types.js";
 import { PRD_CARD, tempBoard, tempDir, writeCard } from "./helpers.js";
 
 const ORIGIN = "http://127.0.0.1:4310";
 
-function setup(opts: { config?: Partial<Config>; webRoot?: string } = {}) {
+function setup(opts: { config?: Partial<Config>; webRoot?: string; getExecutor?: (name: ExecutorName) => Executor } = {}) {
   const board = tempBoard();
   const config: Config = { ...DEFAULT_CONFIG, ...opts.config };
   const token = loadOrCreateToken(board);
   const watcher = new BoardWatcher(board, 10);
   const onChange = vi.fn();
-  const app = createApp({ board, config: () => config, token, port: () => 4310, watcher, onChange, webRoot: opts.webRoot, heartbeatMs: 50 });
+  const app = createApp({ board, config: () => config, token, port: () => 4310, watcher, onChange, webRoot: opts.webRoot, heartbeatMs: 50, getExecutor: opts.getExecutor });
   const cookie = `tequio_token=${token}`;
   const get = (path: string, headers: Record<string, string> = {}) => app.request(`${ORIGIN}${path}`, { headers: { cookie, ...headers } });
   const send = (method: string, path: string, body: unknown, headers: Record<string, string> = {}) =>
@@ -212,6 +214,34 @@ describe("cards API", () => {
     const res = await t.send("POST", "/api/cards/7/actions/allow", {});
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ message: "Allowed once. Card 0007 is queued.", card: { status: "in_progress" } });
+  });
+
+  it("runs a compare in the background and serves its files", async () => {
+    const fake = new FakeExecutor();
+    const t = setup({ getExecutor: () => fake });
+    writeCard(t.board);
+    const board = (await (await t.get("/api/board")).json()) as BoardResponse;
+    expect(board.opencodeModels).toEqual(DEFAULT_CONFIG.opencode.models);
+    const res = await t.send("POST", "/api/cards/7/compare", { model: "opencode/big-pickle" });
+    expect(res.status).toBe(202);
+    const { run } = (await res.json()) as { run: string };
+    await vi.waitFor(async () => {
+      const runs = (await (await t.get("/api/cards/7/compare")).json()) as CompareRun[];
+      expect(runs).toEqual([{ name: run, running: false, files: ["compare.md", "research.claude.md", "research.opencode.md"] }]);
+    });
+    const md = await (await t.get(`/api/cards/7/compare/${run}/compare.md`)).text();
+    expect(md).toContain("`opencode/big-pickle`");
+    expect((await t.get(`/api/cards/7/compare/${run}/state.json`)).status).toBe(404);
+    expect((await t.send("POST", "/api/cards/7/compare", { model: "opencode/paid" })).status).toBe(400);
+  });
+
+  it("switches a card's Research between Claude and an allowed OpenCode model", async () => {
+    const t = setup();
+    writeCard(t.board);
+    const res = await t.send("PATCH", "/api/cards/7/settings", { researchExecutor: "opencode/big-pickle" });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { card: CardView }).card.researchExecutor).toBe("opencode/big-pickle");
+    expect((await t.send("PATCH", "/api/cards/7/settings", { researchExecutor: "opencode/nope" })).status).toBe(400);
   });
 
   it("edits the body and reports conflicts", async () => {

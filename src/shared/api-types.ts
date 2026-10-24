@@ -7,7 +7,7 @@ export type { LogLine };
 export const STATUS_ORDER = ["backlog", "ready", "in_progress", "waiting", "review", "done", "failed"] as const;
 export type CardStatus = (typeof STATUS_ORDER)[number];
 export type Stage = "research" | "plan" | "implement" | "verify";
-export type WaitingFor = "plan_approval" | "answer" | "budget" | "verify";
+export type WaitingFor = "plan_approval" | "answer" | "budget" | "verify" | "executor";
 
 export interface CardView {
   id: string;
@@ -41,6 +41,8 @@ export interface CardView {
   canAllowOnce: boolean;
   /** The card's next stage needs the browser, which someone else has: who. */
   waitingForBrowser: string | null;
+  /** Who runs the card's Research: "claude" or "opencode/<model>". */
+  researchExecutor: string;
   updatedAt: string;
 }
 
@@ -77,13 +79,22 @@ export interface BoardResponse {
   vault: string | null;
   defaultGatePlan: boolean;
   repos: RepoOption[];
+  /** opencode.models from config.yaml: free models a card's Research may use. */
+  opencodeModels: string[];
+}
+
+/** One `tequio compare` run of a card. */
+export interface CompareRun {
+  name: string;
+  running: boolean;
+  files: ("compare.md" | "research.claude.md" | "research.opencode.md")[];
 }
 
 export type BoardEvent =
   | { type: "card"; id: string; card: CardView | null }
   | { type: "run"; id: string; file: string };
 
-export type ActionName = "approve" | "revise" | "answer" | "allow" | "send-back" | "retry" | "cancel" | "reset";
+export type ActionName = "approve" | "revise" | "answer" | "allow" | "send-back" | "retry" | "use-claude" | "cancel" | "reset";
 
 export interface ActionResponse {
   message: string;

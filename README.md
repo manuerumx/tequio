@@ -9,7 +9,9 @@ A local kanban board whose cards are worked on by Claude Agent SDK sessions. See
 - browse: a task done in Tequio's own Chrome profile
 - mixed: code plus the browser
 
-Cards pause at the plan gate, for agent questions, at budget stops, after a failing Verify, and at Review. Several run at once, and they survive restarts and crashes. All state lives in `.board/`. The OpenCode executor comes in a later milestone.
+Cards pause at the plan gate, for agent questions, at budget stops, after a failing Verify, and at Review. Several run at once, and they survive restarts and crashes. All state lives in `.board/`.
+
+**Milestone 6, the OpenCode experiment:** Research can also run on free OpenCode models, and `tequio compare` puts that next to Claude's.
 
 ## Setup
 
@@ -110,6 +112,39 @@ browser:
 
   This is a best-effort check on the agent's own description of the element, so it can be fooled. Unlike the shell, the browser has no sandbox. The real limits are the profile, which only reaches sites you signed in to there, and Review.
 
+## OpenCode (experiment)
+
+A card's Research, and the Plan and Verify of research cards, can run on a **free** [OpenCode](https://opencode.ai) model instead of Claude. OpenCode can't run Implement, or any stage that writes, uses the shell or uses the browser.
+
+```yaml
+opencode:
+  models:                                # the only models Tequio will use
+    - opencode/glm-5.3-flash-free        # no training on prompts
+    - opencode/deepseek-v4.1-flash-free  # no training on prompts
+    - opencode/big-pickle                # free period: prompts may be used to improve the model
+    - opencode/mimo-v2.6-flash-free      # same
+```
+
+Pick it per card under Settings → "Research runs on", or in the card:
+
+```yaml
+stages: { research: { executor: opencode, model: opencode/glm-5.3-flash-free } }
+```
+
+- **Isolated.** Each OpenCode stage starts its own `opencode serve` from the pinned `opencode-ai` 1.19.4 in `node_modules`, never the `opencode` on your PATH.
+  - It listens on 127.0.0.1 with a one-time password.
+  - It gets a clean environment with no keys.
+  - Its config, data and sessions live in `.board/opencode/`, and only the free `opencode` provider is enabled.
+  - Your own OpenCode settings, keys and background service, a repo's `opencode.json`, and Claude Code's `CLAUDE.md` and skills are never loaded.
+- **Permissions.** Everything is denied except reading the stage's folder, web search and fetch where the stage allows them, and OpenCode's `StructuredOutput` tool, which carries the stage's answer. The answer has the same shape as on Claude.
+- **Free models only.** A model must be on the list and still free when the stage starts. Free models come and go. Cost is recorded as $0, and turns count against the card's budget.
+- **When it fails** (a model is gone, rate-limited, or gives no usable answer), the card waits with the error. **Retry** runs it again on OpenCode, and **Run on Claude** switches that stage of the card to Claude and starts it fresh. There's no automatic retry loop.
+- **If a model runs out of steps** without answering, Tequio asks it once more for the answer before giving up.
+
+**Compare:** `tequio compare <id> [--model opencode/…]`, or the Compare tab of a research card, runs that card's Research on Claude and on the OpenCode model at the same time, from the same prompt, without moving the card.
+
+It writes `runs/<id>/compare/<time>/` with both outputs and `compare.md`. That file covers outcome, time, turns, tokens, cost, length, and sources cited, including which sources only one side found. Claude's half is real spend, usually a few cents, and counts toward the card's budget.
+
 ## Running cards side by side
 
 `concurrency` in config.yaml sets how many cards run at once. Rules for sharing:
@@ -165,7 +200,9 @@ tequio answer <id> "<text>"        answer the agent's question (resumes the same
 tequio allow <id>                  let a stopped browser action go ahead once
 tequio send-back <id> "<changes>"  review or failed verify → implement, with your comment
 tequio budget <id> [--turns N] [--usd N]   change the budget; resumes a budget stop
-tequio retry <id>                  failed → rerun the stage it stopped at
+tequio retry <id>                  failed → rerun the stage it stopped at (also: OpenCode couldn't finish → try again)
+tequio use-claude <id>             OpenCode couldn't finish a stage → run it on Claude instead
+tequio compare <id> [--model M]    Research of a research card on Claude and on OpenCode, side by side
 tequio cancel <id>                 stop an in-progress card, or one waiting for an answer → failed
 tequio reset <id>                  archive runs/<id> and put the card back in ready
 ```
@@ -210,7 +247,8 @@ Tests use `FakeExecutor` and scripted SDK streams; they never call the API. `tes
 Two scripts spend real API credit and are only run by hand:
 - `scripts/spike-sandbox.mts` checks that the sandbox holds under Tequio's options (about $0.05).
 - `scripts/spike-browser.mts` checks the browser setup against a local test page (about $0.10).
-- `scripts/live-check-m4.sh` and `scripts/live-check-m5.sh` set up a demo repo, a local test site and a board for each milestone's live check. Setting them up is free; running the cards is not.
+- `scripts/spike-opencode.mts` checks the OpenCode setup: isolation, password, permissions, structured answers, abort and resume. It's free: free models and synthetic prompts.
+- `scripts/live-check-m4.sh`, `scripts/live-check-m5.sh` and `scripts/live-check-m6.sh` set up a demo repo, a local test site and a board for each milestone's live check. Setting them up is free; running the cards is not.
 
 - Server tests drive the Hono app through `app.request()`, with no network.
 - Web component tests (`web/test/`) run in jsdom.

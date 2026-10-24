@@ -18,9 +18,14 @@ import {
   setBudget,
   setGatePlan,
   setRepo,
+  setStageExecutor,
+  useClaude,
   type ActionContext,
 } from "../actions.js";
 import type { Board } from "../board.js";
+import { listCompares, planCompare, readCompareFile, runCompare } from "../compare.js";
+import type { Executor } from "../executors/types.js";
+import type { ExecutorName } from "../types.js";
 import { allowedRepos, boardBaseDir, usesRepo } from "../code.js";
 import { readCard, writeCardBody } from "../card.js";
 import type { Config } from "../config.js";
@@ -43,6 +48,8 @@ export interface AppOptions {
   /** Built web app (dist/web); a hint page is served when it is missing. */
   webRoot?: string;
   heartbeatMs?: number;
+  /** Executors for `compare` runs started from the board. */
+  getExecutor?: (name: ExecutorName) => Executor;
 }
 
 const CreateSchema = z.object({
@@ -59,6 +66,8 @@ const SettingsSchema = z.object({
   gatePlan: z.boolean().nullable().optional(),
   budget: z.object({ maxTurns: z.number().int().positive().optional(), maxUsd: z.number().positive().optional() }).optional(),
   repo: z.string().trim().min(1).max(1000).optional(),
+  /** "claude" or an allowed "opencode/<model>" for the card's Research. */
+  researchExecutor: z.string().trim().min(1).max(200).optional(),
 });
 const STAGE_RE = /^(research|plan|implement|verify)$/;
 
@@ -100,7 +109,14 @@ export function createApp(opts: AppOptions): Hono {
       .filter((card) => card !== null)
       .map((card) => cardView(board, config, card));
     const repos = allowedRepos(config, boardBaseDir(board)).map((r) => ({ label: r.label, path: r.path, test: r.test }));
-    const res: BoardResponse = { root: board.root, cards, vault: config.notes.vault, defaultGatePlan: config.gates.plan, repos };
+    const res: BoardResponse = {
+      root: board.root,
+      cards,
+      vault: config.notes.vault,
+      defaultGatePlan: config.gates.plan,
+      repos,
+      opencodeModels: config.opencode.models,
+    };
     return c.json(res);
   });
 
@@ -152,6 +168,7 @@ export function createApp(opts: AppOptions): Hono {
       allow: () => allowOnce(ctx(), id),
       "send-back": () => sendBack(ctx(), id, need("what to change")),
       retry: () => retry(ctx(), id),
+      "use-claude": () => useClaude(ctx(), id),
       cancel: () => cancel(ctx(), id),
       reset: () => reset(ctx(), id).message,
     };
@@ -167,6 +184,7 @@ export function createApp(opts: AppOptions): Hono {
     const input = await json(c, SettingsSchema);
     const messages: string[] = [];
     if (input.repo !== undefined) messages.push(setRepo(ctx(), id, input.repo));
+    if (input.researchExecutor !== undefined) messages.push(setStageExecutor(ctx(), id, "research", input.researchExecutor));
     if (input.gatePlan !== undefined) messages.push(setGatePlan(ctx(), id, input.gatePlan));
     if (input.budget && (input.budget.maxTurns !== undefined || input.budget.maxUsd !== undefined)) {
       messages.push(setBudget(ctx(), id, { turns: input.budget.maxTurns, usd: input.budget.maxUsd }));
@@ -194,6 +212,30 @@ export function createApp(opts: AppOptions): Hono {
     if (!existsSync(path) || !lstatSync(path).isFile()) return c.json({ error: `${name} does not exist.` }, 404);
     const type = m[1]!.toLowerCase() === "png" ? "image/png" : "image/jpeg";
     return c.body(readFileSync(path), 200, { "content-type": type, "x-content-type-options": "nosniff" });
+  });
+
+  const CompareSchema = z.object({ model: z.string().trim().min(1).max(200).optional() });
+
+  // Compare runs both executors in the background; the board polls the list while one is running.
+  app.post("/api/cards/:id/compare", async (c) => {
+    if (!opts.getExecutor) return c.json({ error: "Compare isn't available in this server." }, 501);
+    const { model } = await json(c, CompareSchema);
+    const deps = { board, config: opts.config(), getExecutor: opts.getExecutor };
+    const plan = planCompare(deps, c.req.param("id"), { model });
+    void runCompare(deps, plan).catch((err: Error) => console.error(`compare ${plan.card.fm.id}: ${err.message}`));
+    return c.json({ message: `Comparing Claude and ${plan.model} on card ${plan.card.fm.id}. It takes a few minutes.`, run: plan.dir.split("/").pop() }, 202);
+  });
+
+  app.get("/api/cards/:id/compare", (c) => {
+    const { fm } = readCard(board.findCardPath(c.req.param("id")));
+    return c.json(listCompares(board, fm.id));
+  });
+
+  app.get("/api/cards/:id/compare/:run/:file", (c) => {
+    const { fm } = readCard(board.findCardPath(c.req.param("id")));
+    const text = readCompareFile(board, fm.id, c.req.param("run"), c.req.param("file"));
+    if (text === null) return c.json({ error: "No such compare file." }, 404);
+    return c.text(text, 200, { "content-type": "text/markdown; charset=utf-8" });
   });
 
   const heartbeat = opts.heartbeatMs ?? 15_000;

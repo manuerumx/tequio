@@ -893,3 +893,28 @@ textarea {
   font-family: var(--mono);
   font-size: 13px;
 }
+
+.compare {
+  display: grid;
+  gap: 12px;
+}
+.compare__start {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px 12px;
+}
+.compare__start label {
+  display: grid;
+  gap: 4px;
+}
+.compare__sides {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 16px;
+}
+.compare__sides section {
+  min-width: 0;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}

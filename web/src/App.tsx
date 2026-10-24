@@ -137,6 +137,7 @@ export function App() {
             refreshKey={refreshKey}
             defaultGatePlan={board?.defaultGatePlan ?? true}
             repos={board?.repos ?? []}
+            opencodeModels={board?.opencodeModels ?? []}
             onClose={() => open(null)}
             notify={notify}
           />

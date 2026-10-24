@@ -83,6 +83,10 @@ export interface StageResult {
   partialText?: string;
   /** What was stopped, when outcome is "blocked". `allowable`: the person may allow it once. */
   blocked?: { command: string; reason: string; allowable?: boolean };
+  /** Tokens the session used in this call, when the executor reports them. */
+  tokens?: { input: number; output: number };
+  /** Spend the executor reported but Tequio records as $0 (OpenCode's free models). */
+  reportedCostUsd?: number;
   /** Processes the stage left running (a dev server, a watcher) that Tequio stopped afterwards. */
   stoppedProcesses?: number;
   /** The outward action that went through on the person's Allow once. */

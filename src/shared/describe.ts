@@ -23,8 +23,36 @@ function toolLine(block: Block): string {
   return `${block.name}${arg ? ` ${shorten(String(arg), 80)}` : ""}`;
 }
 
-/** Lines for one SDK message. `withText` adds the agent's own prose (the board shows it; the CLI doesn't). */
+type OpencodePart = {
+  type?: string;
+  tool?: string;
+  text?: string;
+  time?: { end?: number };
+  state?: { status?: string; input?: Record<string, unknown>; error?: string };
+};
+
+/** Lines for one OpenCode event: finished tool calls and finished text. */
+function describeOpencode(e: { type?: string; properties?: Record<string, unknown> }, withText: boolean): LogLine[] {
+  if (e.type === "session.error") {
+    const err = e.properties?.error as { name?: string; data?: { message?: string } } | undefined;
+    return [{ kind: "error", text: `${err?.name ?? "error"}${err?.data?.message ? `: ${shorten(err.data.message, 200)}` : ""}` }];
+  }
+  const part = e.properties?.part as OpencodePart | undefined;
+  if (part?.type === "tool" && (part.state?.status === "completed" || part.state?.status === "error")) {
+    if (part.tool === "StructuredOutput") return [{ kind: "tool", text: "returning answer" }];
+    const input = part.state.input ?? {};
+    const arg = input.filePath ?? input.url ?? input.pattern ?? input.query ?? input.path ?? "";
+    const refused = part.state.status === "error" ? ` (refused: ${shorten(part.state.error ?? "", 60)})` : "";
+    return [{ kind: part.state.status === "error" ? "warn" : "tool", text: `${part.tool}${arg ? ` ${shorten(String(arg), 80)}` : ""}${refused}` }];
+  }
+  if (withText && part?.type === "text" && part.time?.end && part.text?.trim()) return [{ kind: "text", text: shorten(part.text, 400) }];
+  return [];
+}
+
+/** Lines for one executor event (an Agent SDK message or an OpenCode event). `withText` adds the agent's own prose (the board shows it; the CLI doesn't). */
 export function describeEvent(event: unknown, opts: { withText?: boolean } = {}): LogLine[] {
+  const oc = event as { type?: string; properties?: Record<string, unknown> };
+  if (oc?.properties && typeof oc.type === "string" && oc.type.includes(".")) return describeOpencode(oc, !!opts.withText);
   const e = event as { type?: string; subtype?: string; parent_tool_use_id?: string | null; message?: { content?: unknown }; errors?: string[] };
   if (e?.type === "assistant" && !e.parent_tool_use_id && Array.isArray(e.message?.content)) {
     const lines: LogLine[] = [];

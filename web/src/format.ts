@@ -15,6 +15,7 @@ export const WAITING_LABELS: Record<WaitingFor, string> = {
   answer: "Answer question",
   budget: "Budget reached",
   verify: "Verify failed",
+  executor: "OpenCode failed",
 };
 
 export function usd(n: number): string {

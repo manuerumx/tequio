@@ -3,11 +3,12 @@ import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "
 import { join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
-import { allowOnce, answer, approve, cancel, checkRepo, nextActionHint, reset, retry, revise, sendBack, setBudget } from "./actions.js";
+import { allowOnce, answer, approve, cancel, checkRepo, nextActionHint, reset, retry, revise, sendBack, setBudget, useClaude } from "./actions.js";
 import { loadApiKey } from "./auth.js";
 import { Board } from "./board.js";
 import { openBrowserProfile } from "./browser.js";
 import { usesRepo } from "./code.js";
+import { planCompare, runCompare } from "./compare.js";
 import { effectiveBudget, readCard, stageConfigFor, updateCard } from "./card.js";
 import { setVaultInConfig, type Config } from "./config.js";
 import { Dispatcher, type DispatcherEvents } from "./dispatcher.js";
@@ -34,6 +35,7 @@ Running
   run <id>                       Run a Ready card, or continue an In-progress one, until it stops
   serve [--port N]               Web board on 127.0.0.1 (default port 4310), with the dispatcher
   dispatch                       Watch the board and run cards as they become runnable (no web board)
+  compare <id> [--model M]       Run a research card's Research on Claude and on OpenCode side by side
 
 Gates
   approve <id>                   Approve the plan, accept a failed Verify, or approve at Review (Done)
@@ -42,7 +44,8 @@ Gates
   allow <id>                     Let a stopped browser action (submit, send, buy...) go ahead once
   send-back <id> <changes>       Send a Review (or failed-Verify) card back to Implement
   budget <id> [--turns N] [--usd N]   Change a card's budget; resumes a budget stop
-  retry <id>                     Rerun the stage a failed card stopped at
+  retry <id>                     Rerun the stage a failed card stopped at (or one OpenCode couldn't finish)
+  use-claude <id>                Run the stage OpenCode couldn't finish on Claude instead
   cancel <id>                    Stop an in-progress card, or one waiting for an answer (it moves to Failed)
 
 Options
@@ -95,7 +98,7 @@ function runnerDeps(board: Board, config: Config, forced: ExecutorName | undefin
   return {
     board,
     config,
-    getExecutor: makeExecutors(board, forced),
+    getExecutor: makeExecutors(board, forced, config),
     onStage: (info) => {
       const prefix = tag(info.cardId);
       if (info.phase === "start") {
@@ -198,6 +201,22 @@ async function cmdServe(board: Board, port: number, forced?: ExecutorName): Prom
   return 0;
 }
 
+async function cmdCompare(board: Board, id: string, model: string | undefined): Promise<number> {
+  const config = board.loadConfig();
+  loadApiKey(); // Claude's half needs it
+  const deps = { board, config, getExecutor: makeExecutors(board, undefined, config) };
+  const plan = planCompare(deps, id, { model });
+  out(`Comparing Research of ${plan.card.fm.id} "${plan.card.fm.title}": Claude (${plan.claudeModel}) and OpenCode (${plan.model}), side by side…`);
+  const controller = new AbortController();
+  process.once("SIGINT", () => controller.abort());
+  const summary = await runCompare(deps, plan, { signal: controller.signal });
+  out();
+  out(summary.split("\n## ")[0]!.trim());
+  out();
+  out(`Outputs: ${shown(plan.dir)}`);
+  return 0;
+}
+
 /** After an action that queues work, say how it continues from the CLI. */
 function queuedHint(board: Board, id: string): void {
   const { fm } = readCard(board.findCardPath(id));
@@ -282,6 +301,7 @@ async function main(argv: string[]): Promise<number> {
       board: { type: "string" },
       type: { type: "string" },
       repo: { type: "string" },
+      model: { type: "string" },
       ready: { type: "boolean" },
       executor: { type: "string" },
       vault: { type: "string" },
@@ -363,6 +383,12 @@ async function main(argv: string[]): Promise<number> {
       out(answer(ctx(), id(), text("answer")));
       queuedHint(board, id());
       return 0;
+    case "use-claude":
+      out(useClaude(ctx(), id()));
+      queuedHint(board, id());
+      return 0;
+    case "compare":
+      return cmdCompare(board, id(), values.model);
     case "allow":
       out(allowOnce(ctx(), id()));
       queuedHint(board, id());

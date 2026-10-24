@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { nextActionHint } from "../actions.js";
 import { browserHolder, nextStageNeedsBrowser } from "../browser.js";
 import type { Board } from "../board.js";
-import { bodyHash, effectiveBudget, readCard, type Card } from "../card.js";
+import { bodyHash, effectiveBudget, readCard, stageConfigFor, type Card } from "../card.js";
 import type { Config } from "../config.js";
 import { lockHeld } from "../fsutil.js";
 import type { CardDetail, CardView, RunFile, Stage } from "../shared/api-types.js";
@@ -57,6 +57,10 @@ export function cardView(board: Board, config: Config, card: Card, state = state
     branch: state?.code?.branch ?? null,
     answerKind: fm.waiting_for === "answer" && state?.pending?.kind === "answer" ? state.pending.reason : null,
     canAllowOnce: fm.waiting_for === "answer" && state?.pending?.kind === "answer" && state.pending.reason === "blocked" && !!state.pending.allowable,
+    researchExecutor: (() => {
+      const research = stageConfigFor(config, fm, "research");
+      return research.executor === "opencode" ? research.model : research.executor;
+    })(),
     waitingForBrowser: (fm.status === "ready" || (fm.status === "in_progress" && !running)) && nextStageNeedsBrowser(board, fm) ? browserHolder(board) : null,
     updatedAt: statSync(card.path).mtime.toISOString(),
   };

@@ -47,6 +47,31 @@ export function BudgetEditor({ card, notify, submitLabel = "Save budget" }: { ca
   );
 }
 
+/** Who runs a card's Research: Claude, or one of the allowed free OpenCode models. */
+export function ResearchExecutorPicker({ card, models, notify }: { card: CardView; models: string[]; notify: Notify }) {
+  return (
+    <label className="repo-picker">
+      Research runs on
+      <select
+        value={card.researchExecutor}
+        onChange={(e) =>
+          api.settings(card.id, { researchExecutor: e.target.value }).then((r) => notify(r.message, "ok"), (err: Error) => notify(err.message, "error"))
+        }
+      >
+        <option value="claude">Claude</option>
+        {models.map((m) => (
+          <option key={m} value={m}>
+            {m.replace(/^opencode\//, "OpenCode · ")}
+          </option>
+        ))}
+        {card.researchExecutor !== "claude" && !models.includes(card.researchExecutor) && (
+          <option value={card.researchExecutor}>{card.researchExecutor} (not allowed)</option>
+        )}
+      </select>
+    </label>
+  );
+}
+
 /** A code card's repo, while it can still change (Backlog or Ready). */
 export function RepoPicker({ card, repos, notify }: { card: CardView; repos: RepoOption[]; notify: Notify }) {
   const listed = repos.some((r) => r.label === card.repo);

@@ -45,6 +45,8 @@ const PendingSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("verify"), attempt: z.number().int() }),
   z.object({ kind: z.literal("review"), attempt: z.number().int() }),
   z.object({ kind: z.literal("failed"), step: StepSchema }),
+  // An OpenCode stage failed (a free model vanished, hit a limit, or gave no usable answer); no retry loop.
+  z.object({ kind: z.literal("executor"), step: StepSchema, executor: z.string(), model: z.string(), error: z.string() }),
 ]);
 export type Pending = z.infer<typeof PendingSchema>;
 

@@ -89,6 +89,21 @@ export function ActionPanel({ card, notify }: { card: CardView; notify: Notify }
       </div>
     );
   }
+  if (card.status === "waiting" && card.waitingFor === "executor") {
+    return (
+      <div className="panel" data-testid="panel-executor">
+        <Notice tone="attention">{card.question}</Notice>
+        <div className="panel__row">
+          <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void act("retry")}>
+            Retry with OpenCode
+          </button>
+          <button type="button" className="btn" disabled={busy} onClick={() => void act("use-claude")}>
+            Run on Claude
+          </button>
+        </div>
+      </div>
+    );
+  }
   if (card.status === "waiting") {
     return (
       <div className="panel">

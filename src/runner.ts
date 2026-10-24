@@ -482,6 +482,16 @@ export async function runCard(deps: RunnerDeps, id: string, opts: { signal?: Abo
     }
 
     const failWith = (text: string, outcome: StageReport["outcome"]) => {
+      if (executor.name === "opencode") {
+        // Free models can vanish or hit limits: wait for the person (Retry, or Run on Claude) instead of failing or looping.
+        const question = `OpenCode (${stageConfig.model}) couldn't finish ${stage}: ${text.replace(/^\w+ failed: /, "")} Retry it, or run this stage on Claude.`;
+        state.pending = { kind: "executor", step: { stage, attempt, notes: step.notes }, executor: executor.name, model: stageConfig.model, error: text };
+        save();
+        stageProgress("executor failed", text);
+        wait("executor", question);
+        report(outcome);
+        return;
+      }
       state.pending = { kind: "failed", step: { stage, attempt, notes: step.notes } };
       save();
       stageProgress("failed", text);

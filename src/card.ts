@@ -46,12 +46,12 @@ const CardFrontmatterSchema = z.object({
 export type CardFrontmatter = z.infer<typeof CardFrontmatterSchema>;
 
 /**
- * Frontmatter fields Tequio may write. `budget`, `gate_plan` and `repo` are the
- * person's, but the CLI and the board may set them on request. Everything else,
+ * Frontmatter fields Tequio may write. `budget`, `gate_plan`, `repo` and
+ * `stages` are the person's, but the CLI and the board may set them on request. Everything else,
  * and the body, belongs to the person.
  */
 export type CardPatch = Partial<
-  Pick<CardFrontmatter, "status" | "stage" | "cost_usd" | "turns" | "question" | "waiting_for" | "error" | "budget" | "gate_plan" | "repo">
+  Pick<CardFrontmatter, "status" | "stage" | "cost_usd" | "turns" | "question" | "waiting_for" | "error" | "budget" | "gate_plan" | "repo" | "stages">
 >;
 const PATCHABLE: readonly (keyof CardPatch)[] = [
   "status",
@@ -64,6 +64,7 @@ const PATCHABLE: readonly (keyof CardPatch)[] = [
   "budget",
   "gate_plan",
   "repo",
+  "stages",
 ];
 
 export interface Card {
@@ -104,7 +105,7 @@ export function readCard(path: string): Card {
 }
 
 type ScalarValue = string | number | boolean | null;
-type FrontmatterValue = ScalarValue | Record<string, ScalarValue | undefined>;
+type FrontmatterValue = ScalarValue | { [key: string]: FrontmatterValue | undefined };
 
 /** A YAML scalar for one line: plain when that reads back unchanged, else double-quoted. */
 export function renderScalar(value: ScalarValue): string {
@@ -123,8 +124,8 @@ export function renderScalar(value: ScalarValue): string {
 /** A value for one frontmatter line: a scalar, or a one-line flow map like `{ max_turns: 60, max_usd: 5 }`. */
 export function renderValue(value: FrontmatterValue): string {
   if (value === null || typeof value !== "object") return renderScalar(value);
-  const entries = Object.entries(value).filter(([, v]) => v !== undefined) as [string, ScalarValue][];
-  return entries.length ? `{ ${entries.map(([k, v]) => `${k}: ${renderScalar(v)}`).join(", ")} }` : "{}";
+  const entries = Object.entries(value).filter(([, v]) => v !== undefined) as [string, FrontmatterValue][];
+  return entries.length ? `{ ${entries.map(([k, v]) => `${k}: ${renderValue(v)}`).join(", ")} }` : "{}";
 }
 
 /** Length of a one-line value (scalar or flat flow map) at the start of `s`, or -1 if it isn't one. */

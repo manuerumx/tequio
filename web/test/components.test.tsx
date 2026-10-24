@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CardView } from "../../src/shared/api-types";
 import { ActionPanel } from "../src/components/ActionPanel";
 import { CardTile } from "../src/components/CardTile";
+import { CompareTab } from "../src/components/CompareTab";
 import { NewCardDialog } from "../src/components/NewCardDialog";
 import { canDrop, needsYouLabel } from "../src/format";
 
@@ -31,6 +32,7 @@ function card(over: Partial<CardView> = {}): CardView {
     answerKind: null,
     canAllowOnce: false,
     waitingForBrowser: null,
+    researchExecutor: "claude",
     updatedAt: "2026-10-23T12:00:00Z",
     ...over,
   };
@@ -116,6 +118,14 @@ describe("ActionPanel", () => {
     await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/cards/0007/actions/allow", expect.anything()));
   });
 
+  it("offers Retry or Run on Claude when OpenCode failed", async () => {
+    const fetch = mockFetch();
+    render(<ActionPanel card={card({ status: "waiting", waitingFor: "executor", question: "OpenCode couldn't finish research." })} notify={() => {}} />);
+    expect(buttons()).toEqual(["Retry with OpenCode", "Run on Claude"]);
+    fireEvent.click(screen.getByRole("button", { name: "Run on Claude" }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/cards/0007/actions/use-claude", expect.anything()));
+  });
+
   it("says when a card is waiting for the browser", () => {
     render(<ActionPanel card={card({ status: "in_progress", waitingForBrowser: "card 0003" })} notify={() => {}} />);
     expect(screen.getByText(/Waiting for the browser: card 0003 has it/)).toBeTruthy();
@@ -179,6 +189,29 @@ describe("CardTile", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: /Open card 0007/ }));
     expect(onOpen).toHaveBeenCalledWith("0007");
+  });
+});
+
+describe("CompareTab", () => {
+  it("shows the latest compare: summary first, then both outputs side by side", async () => {
+    const responses: Record<string, unknown> = {
+      "/api/cards/0007/compare": [{ name: "20261023-123456", running: false, files: ["compare.md", "research.claude.md", "research.opencode.md"] }],
+      "/api/cards/0007/compare/20261023-123456/compare.md": "# Compare · 0007",
+      "/api/cards/0007/compare/20261023-123456/research.claude.md": "Claude found **four** options.",
+      "/api/cards/0007/compare/20261023-123456/research.opencode.md": "OpenCode found three.",
+    };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const body = responses[url];
+      return typeof body === "string"
+        ? new Response(body, { status: 200, headers: { "content-type": "text/markdown" } })
+        : new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+    }));
+    const detail = { ...card(), body: "", bodyHash: "", path: "", files: [], logs: [], attempts: { implement: 0, verifyRetries: 0, maxVerifyRetries: 2 }, code: null };
+    render(<CompareTab detail={detail} models={["opencode/glm-5.3-flash-free"]} notify={() => {}} refreshKey={0} />);
+    await waitFor(() => expect(screen.getByText("four").tagName).toBe("STRONG"));
+    expect(screen.getByText("OpenCode found three.")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Compare · 0007" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Run compare" })).toHaveProperty("disabled", false);
   });
 });
 

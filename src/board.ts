@@ -58,8 +58,8 @@ export class Board {
     }
     const files: [string, string][] = [
       [this.configPath, CONFIG_TEMPLATE],
-      // Agent session transcripts, code cards' checkouts and the browser profile (with its logins) stay out of git.
-      [join(this.root, ".gitignore"), ".claude/\nworktrees/\nbrowser-profile/\nbrowser.lock\n"],
+      // Agent session transcripts, code cards' checkouts, the browser profile (with its logins) and OpenCode's data stay out of git.
+      [join(this.root, ".gitignore"), ".claude/\nworktrees/\nbrowser-profile/\nbrowser.lock\nopencode/\n"],
     ];
     for (const [path, content] of files) {
       if (!existsSync(path)) {

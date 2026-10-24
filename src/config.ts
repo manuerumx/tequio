@@ -2,7 +2,7 @@ import { readFileSync, existsSync } from "node:fs";
 import YAML from "yaml";
 import { z } from "zod";
 import { setFrontmatterScalar } from "./card.js";
-import { EXECUTOR_NAMES, TequioError } from "./types.js";
+import { EXECUTOR_NAMES, STAGES, TequioError, type Stage } from "./types.js";
 
 const StageConfigSchema = z.object({
   executor: z.enum(EXECUTOR_NAMES),
@@ -38,6 +38,10 @@ export const ConfigSchema = z.object({
     verify: StageConfigSchema,
   }),
   repos: z.object({ allow: z.array(z.union([z.string().min(1), RepoEntrySchema])) }),
+  opencode: z.object({
+    /** Models OpenCode stages may use, as "opencode/<id>"; anything else is refused. */
+    models: z.array(z.string().regex(/^opencode\/[\w.-]+$/, 'must look like "opencode/<model-id>"')),
+  }),
   browser: z.object({
     /** false: a Chrome window you can watch and step into. */
     headless: z.boolean(),
@@ -60,6 +64,9 @@ export const DEFAULT_CONFIG: Config = {
     verify: { executor: "claude", model: "claude-sonnet-5-5" },
   },
   repos: { allow: [] },
+  opencode: {
+    models: ["opencode/glm-5.3-flash-free", "opencode/deepseek-v4.1-flash-free", "opencode/big-pickle", "opencode/mimo-v2.6-flash-free"],
+  },
   browser: { headless: false, channel: "chrome" },
   notes: { vault: null },
 };
@@ -88,6 +95,13 @@ stages:                     # executor and model per stage; cards may override
 
 repos:                      # code cards may only use repos listed here
   allow: []                 # a path, or { path: ~/src/app, setup: npm ci, test: npm test }
+
+opencode:                   # experiment: free OpenCode models for stages that only read and search
+  models:                   # allowed models; a card picks one with stages: { research: { executor: opencode, model: ... } }
+    - opencode/glm-5.3-flash-free       # no training on prompts, zero retention
+    - opencode/deepseek-v4.1-flash-free # no training on prompts, zero retention
+    - opencode/big-pickle               # free period: prompts may be used to improve the model
+    - opencode/mimo-v2.6-flash-free     # free period: prompts may be used to improve the model
 
 browser:                    # browse and mixed cards; one card uses the browser at a time
   headless: false           # true hides the window
@@ -131,7 +145,23 @@ export function parseConfig(text: string, source = "config.yaml"): Config {
   if (!isPlainObject(raw)) throw new TequioError(`${source}: expected a mapping at the top level`);
   const result = ConfigSchema.safeParse(deepMerge(DEFAULT_CONFIG, raw));
   if (!result.success) throw new TequioError(formatZodError(`${source} is invalid:`, result.error));
+  const problems = STAGES.flatMap((stage) => opencodeStageProblem(result.data, stage, result.data.stages[stage]) ?? []);
+  if (problems.length) throw new TequioError(`${source} is invalid:\n${problems.map((p) => `  stages.${p}`).join("\n")}`);
   return result.data;
+}
+
+/**
+ * Why a stage can't run on OpenCode with this model, or null. OpenCode runs
+ * only stages that read and search (never Implement, which writes), and only
+ * models on opencode.models.
+ */
+export function opencodeStageProblem(config: Config, stage: Stage, stageConfig: { executor: string; model: string }): string | null {
+  if (stageConfig.executor !== "opencode") return null;
+  if (stage === "implement") return `${stage}: OpenCode can't run Implement; it only runs stages that read and search.`;
+  if (!config.opencode.models.includes(stageConfig.model)) {
+    return `${stage}: ${stageConfig.model} is not on opencode.models (allowed: ${config.opencode.models.join(", ") || "none"}).`;
+  }
+  return null;
 }
 
 export function loadConfig(path: string): Config {

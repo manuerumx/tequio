@@ -44,6 +44,7 @@ export async function startServer(opts: {
       watcher,
       onChange: () => dispatcher.schedule(),
       webRoot: opts.webRoot ?? DEFAULT_WEB_ROOT,
+      getExecutor: opts.deps.getExecutor,
     });
     const server = await new Promise<ReturnType<typeof serve>>((resolve, reject) => {
       const s = serve({ fetch: app.fetch, port: opts.port, hostname: "127.0.0.1" }, (info: AddressInfo) => {

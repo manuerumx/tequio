@@ -2,16 +2,18 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname, join, sep } from "node:path";
 import type { Board } from "./board.js";
 import { effectiveBudget, readCard, updateCard, type Card, type CardFrontmatter } from "./card.js";
-import type { Config } from "./config.js";
+import { DEFAULT_CONFIG, opencodeStageProblem, type Config } from "./config.js";
 import { acquireLock, lockHeld } from "./fsutil.js";
 import { appendProgress, ensureProgress } from "./progress.js";
 import { boardBaseDir, findAllowedRepo, usesRepo } from "./code.js";
+import { opencodeCapabilityProblem } from "./executors/opencode.js";
+import { STAGE_DEFINITIONS } from "./stages/definitions.js";
 import { branchExists, removeWorktree, renameBranch } from "./git.js";
 import { publishResearch } from "./publish.js";
 import { cancelRequestPath, recoveryStep } from "./runner.js";
 import { NOTE_HEADINGS, resumeMessages } from "./stages/prompts.js";
 import { freshState, loadState, saveState, type RunState, type Step } from "./state.js";
-import { TequioError } from "./types.js";
+import { TequioError, type Stage } from "./types.js";
 
 export interface ActionContext {
   board: Board;
@@ -205,12 +207,52 @@ export function sendBack(ctx: ActionContext, id: string, comment: string): strin
 export function retry(ctx: ActionContext, id: string): string {
   return withCard(ctx, id, (c) => {
     const { fm } = c.card;
-    if (fm.status !== "failed") refuse(fm, "retry");
+    const waitingOnExecutor = fm.status === "waiting" && fm.waiting_for === "executor";
+    if (fm.status !== "failed" && !waitingOnExecutor) refuse(fm, "retry");
     const pending = c.state.pending;
-    const step: Step = pending?.kind === "failed" ? pending.step : { stage: fm.stage ?? "research", attempt: 1, notes: [] };
+    const step: Step =
+      pending?.kind === "failed" || pending?.kind === "executor" ? pending.step : { stage: fm.stage ?? "research", attempt: 1, notes: [] };
     queue(ctx, c, step, "retry", `Retrying ${step.stage}.`);
     return queuedMessage(fm, `Retrying ${step.stage}.`);
   });
+}
+
+/**
+ * Run the stage an OpenCode failure stopped on Claude instead: the card's
+ * stages override for it is set to Claude (the config's Claude model for
+ * that stage, or the default one) and the stage starts fresh.
+ */
+export function useClaude(ctx: ActionContext, id: string): string {
+  return withCard(ctx, id, (c) => {
+    const { fm } = c.card;
+    const pending = c.state.pending;
+    if (fm.status !== "waiting" || fm.waiting_for !== "executor" || pending?.kind !== "executor") refuse(fm, "run on Claude");
+    const stage = pending.step.stage;
+    const configured = ctx.config.stages[stage];
+    const model = configured.executor === "claude" ? configured.model : DEFAULT_CONFIG.stages[stage].model;
+    updateCard(c.path, (current) => ({ stages: { ...(current.stages ?? {}), [stage]: { executor: "claude", model } } }));
+    // A Claude session can't continue an OpenCode one: start the stage fresh.
+    queue(ctx, c, { stage, attempt: pending.step.attempt, notes: pending.step.notes }, "run on claude", `Running ${stage} on Claude (${model}) instead of ${pending.model}.`);
+    return queuedMessage(fm, `Running ${stage} on Claude.`);
+  });
+}
+
+/** Choose the executor and model for one stage of a card: "claude" (config's model) or an allowed "opencode/<model>". */
+export function setStageExecutor(ctx: ActionContext, id: string, stage: Stage, choice: string): string {
+  const path = ctx.board.findCardPath(id);
+  const { fm } = readCard(path);
+  if (choice !== "claude" && !ctx.config.opencode.models.includes(choice)) {
+    throw new TequioError(`${choice} is not on opencode.models in config.yaml.`);
+  }
+  const problem = opencodeStageProblem(ctx.config, stage, { executor: choice === "claude" ? "claude" : "opencode", model: choice });
+  if (problem) throw new TequioError(problem);
+  const capabilityProblem = choice === "claude" ? null : opencodeCapabilityProblem(STAGE_DEFINITIONS[stage].capabilities(fm.type));
+  if (capabilityProblem) throw new TequioError(`Card ${fm.id} is a ${fm.type} card: ${capabilityProblem}`);
+  const stages = { ...(fm.stages ?? {}) };
+  if (choice === "claude" && ctx.config.stages[stage].executor === "claude") delete stages[stage];
+  else stages[stage] = choice === "claude" ? { executor: "claude", model: DEFAULT_CONFIG.stages[stage].model } : { executor: "opencode", model: choice };
+  updateCard(path, { stages: Object.keys(stages).length ? stages : null });
+  return `Card ${fm.id} ${stage}: ${choice === "claude" ? "Claude" : choice}.`;
 }
 
 /**
@@ -386,6 +428,8 @@ export function nextActionHint(fm: CardFrontmatter): string | null {
           return `tequio budget ${id} --usd <amount> --turns <n> (or raise budget in the card)`;
         case "verify":
           return `tequio send-back ${id} "<guidance>", or tequio approve ${id} to accept it as is`;
+        case "executor":
+          return `tequio retry ${id}, or tequio use-claude ${id}`;
         default:
           return `tequio reset ${id} (this card stopped before Milestone 2 and can't be resumed)`;
       }
