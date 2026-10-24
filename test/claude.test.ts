@@ -41,7 +41,8 @@ describe("tool mapping", () => {
   it("maps capabilities to Agent SDK tools", () => {
     expect(toolsFor(["read_files", "web_search"])).toEqual(["Read", "Glob", "Grep", "WebSearch"]);
     expect(toolsFor(["read_files", "write_files", "bash"])).toEqual(["Read", "Glob", "Grep", "Write", "Edit", "Bash"]);
-    expect(() => toolsFor(["browser"])).toThrow(/Milestone 5/);
+    // Browser tools come from the browser MCP server, not the built-in set.
+    expect(toolsFor(["read_files", "browser"])).toEqual(["Read", "Glob", "Grep"]);
   });
 
   it("scopes file rules to absolute paths instead of approving tools globally", () => {
@@ -238,6 +239,8 @@ describe("ClaudeExecutor with a scripted SDK stream", () => {
       CLAUDE_AGENT_SDK_CLIENT_APP: "tequio/0.1.0",
       CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: "1",
       CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1",
+      // Inherited by everything the stage starts, so leftovers can be found and stopped.
+      TEQUIO_STAGE_RUN: expect.stringMatching(/^0007\.implement\.1\.\d+\.\d+$/),
     });
   });
 

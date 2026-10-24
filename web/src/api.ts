@@ -38,7 +38,7 @@ export const api = {
   board: () => request<BoardResponse>("GET", "/api/board"),
   card: (id: string) => request<CardDetail>("GET", `/api/cards/${enc(id)}`),
   file: (id: string, name: string) => request<string>("GET", `/api/cards/${enc(id)}/files/${enc(name)}`),
-  create: (input: { title: string; body: string; ready: boolean; type: "research" | "code"; repo?: string }) =>
+  create: (input: { title: string; body: string; ready: boolean; type: CardView["type"]; repo?: string }) =>
     request<CardView>("POST", "/api/cards", input),
   saveBody: (id: string, body: string, baseHash: string) =>
     request<CardDetail>("PUT", `/api/cards/${enc(id)}/body`, { body, baseHash }),

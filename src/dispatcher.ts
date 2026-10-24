@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { watch, type FSWatcher } from "chokidar";
 import { resumeIfBudgetRaised } from "./actions.js";
+import { browserHolder, nextStageNeedsBrowser } from "./browser.js";
 import { readCard } from "./card.js";
 import { acquireLock, lockHeld } from "./fsutil.js";
 import { runCard, type RunnerDeps, type RunSummary } from "./runner.js";
@@ -11,20 +12,21 @@ export type WorkReason = "continue" | "ready";
  * Cards that can run now, in order: In-progress cards with no live run
  * (queued actions and crash recovery) first, then Ready cards, oldest
  * (lowest id) first. Waiting cards whose budget was raised are queued on
- * the way. Cards that fail to parse are skipped and reported.
+ * the way. Cards that fail to parse are skipped and reported. `needsBrowser`
+ * marks cards whose next stage uses the browser, which only one card holds.
  */
 export function findWork(deps: Pick<RunnerDeps, "board" | "config" | "now">, onError?: (path: string, err: Error) => void) {
-  const work: { id: string; reason: WorkReason }[] = [];
-  const ready: { id: string; reason: WorkReason }[] = [];
+  const work: { id: string; reason: WorkReason; needsBrowser: boolean }[] = [];
+  const ready: { id: string; reason: WorkReason; needsBrowser: boolean }[] = [];
   for (const { id, path } of deps.board.cardFiles()) {
     try {
       let { fm } = readCard(path);
-      if (fm.type !== "research" && fm.type !== "code") continue; // browser cards arrive in Milestone 5
       if (fm.status === "waiting" && fm.waiting_for === "budget" && resumeIfBudgetRaised(deps, id)) {
         fm = readCard(path).fm;
       }
-      if (fm.status === "in_progress" && !lockHeld(join(deps.board.runDir(id), ".lock"))) work.push({ id, reason: "continue" });
-      else if (fm.status === "ready") ready.push({ id, reason: "ready" });
+      const needsBrowser = nextStageNeedsBrowser(deps.board, fm);
+      if (fm.status === "in_progress" && !lockHeld(join(deps.board.runDir(id), ".lock"))) work.push({ id, reason: "continue", needsBrowser });
+      else if (fm.status === "ready") ready.push({ id, reason: "ready", needsBrowser });
     } catch (err) {
       onError?.(path, err as Error);
     }
@@ -65,9 +67,15 @@ export class Dispatcher {
       if (!reported.has(path)) this.events.onError?.(null, new Error(`${path}: ${err.message}`));
       reported.add(path);
     });
-    for (const { id, reason } of work) {
+    // One card at a time holds the browser; others wait without taking a slot.
+    let browserTaken = browserHolder(this.deps.board) !== null;
+    for (const { id, reason, needsBrowser } of work) {
       if (this.running.size >= this.deps.config.concurrency) break;
       if (this.running.has(id)) continue;
+      if (needsBrowser) {
+        if (browserTaken) continue;
+        browserTaken = true;
+      }
       const controller = new AbortController();
       this.events.onStart?.(id, reason);
       const done = runCard(this.deps, id, { signal: controller.signal })

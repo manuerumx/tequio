@@ -2,7 +2,14 @@
 
 A local kanban board whose cards are worked on by Claude Agent SDK sessions. See `Tequio — PRD v1.md` for the full spec.
 
-**Status: Milestone 4, code cards.** Research and code cards run Research → Plan → Implement → Verify, driven from a local web board, the CLI, or a headless dispatcher. They pause at the plan gate, for agent questions, at budget stops, after a failing Verify, and at Review. They survive restarts and crashes. Finished research is published to an Obsidian vault. A code card works in its own git worktree, and its deliverable is a local branch that Tequio never pushes. All state lives in `.board/`. Browser cards and OpenCode come in later milestones.
+**Status: Milestone 5, browser cards and concurrency.** All four card types run Research → Plan → Implement → Verify, driven from a local web board, the CLI, or a headless dispatcher:
+
+- research: a report, published to an Obsidian vault
+- code: a local branch, never pushed
+- browse: a task done in Tequio's own Chrome profile
+- mixed: code plus the browser
+
+Cards pause at the plan gate, for agent questions, at budget stops, after a failing Verify, and at Review. Several run at once, and they survive restarts and crashes. All state lives in `.board/`. The OpenCode executor comes in a later milestone.
 
 ## Setup
 
@@ -69,6 +76,52 @@ On top of that, a stop list checks each command before it runs (`src/executors/s
 
 A hit stops the stage before the command runs. The card goes to Waiting with "Tequio stopped the agent". Answer to let it continue without that action, or cancel the card. The stop list is an early warning that tells you what happened; the sandbox is the boundary. If the worktree leaves the card's branch, the card waits the same way until you switch it back.
 
+## Browser cards
+
+Browse and mixed cards use a browser: [Playwright MCP](https://github.com/microsoft/playwright-mcp) (`@playwright/mcp`, pinned) drives your installed Chrome. The PRD planned Claude in Chrome, but that needs a claude.ai sign-in and is turned off for API-key sessions. Playwright bills to the Tequio key like every other stage.
+
+```yaml
+browser:
+  headless: false     # a visible window you can watch and step into; true hides it
+  channel: chrome     # or msedge
+```
+
+- **Tequio's own profile.** The browser uses `.board/browser-profile`, never your daily one. Run `tequio browser` to open it and sign in to the sites your cards need. Cards wait while it's open. If a stage hits a sign-in page or a CAPTCHA, the agent stops and asks you to sign in there.
+- **Tools.** Each browser stage gets an exact list of tools:
+  - Research and Implement can navigate, read, click and type.
+  - Verify can navigate, read and click, but not type.
+  - No stage can run JavaScript in the page, upload or drop files, or change the browser itself.
+  - Pages must be `http(s)`.
+  - Screenshots go to `runs/<id>/browser/`, and `result.md` shows them inline.
+- **Stages by card type:**
+  - **Browse:** Research uses the web and the browser, Plan reads, Implement does the task in the browser (notes in `work/`), and Verify checks it read-only.
+  - **Mixed:** a code card (repo, worktree, sandboxed shell) that can also use the browser, for example to check a dev server it started on `localhost`.
+- **Outward actions stop for your OK.** A hook checks each browser action against the element the agent names, and stops before:
+  - clicks that look like submit, send, post, buy, pay, book, sign up, delete, confirm…
+  - Enter in a field that isn't a search box
+  - accepting a page dialog
+
+  The card goes to Waiting with "Tequio stopped the agent", and you choose one of three:
+  - **Allow once:** the same session resumes and may do that one action; any further one stops again.
+  - **Answer:** to continue without it.
+  - **Cancel** the card.
+
+  Each stage, and each resume after a stop, opens a fresh browser window on the profile: sign-ins carry over, open pages and half-filled forms don't, so the agent reopens the page before the allowed action.
+
+  This is a best-effort check on the agent's own description of the element, so it can be fooled. Unlike the shell, the browser has no sandbox. The real limits are the profile, which only reaches sites you signed in to there, and Review.
+
+## Running cards side by side
+
+`concurrency` in config.yaml sets how many cards run at once. Rules for sharing:
+
+- **One browser at a time.** Only one card holds the browser (`.board/browser.lock`) at a time, because a Chrome profile can't be open twice. A card whose next stage needs the browser shows "Waiting for the browser" and doesn't take a slot until it gets it.
+- **Same repo is fine.** Code cards in the same repo each have their own worktree, so they can run together.
+- **Readable output.** `tequio dispatch` and `tequio serve` start each output line with its card id.
+- **Leftover processes.** When a stage ends, including on pause or cancel, Tequio stops every process its session started, such as a dev server the agent left running in the background. The sandbox keeps the agent from stopping them itself, and Claude Code would otherwise wait for them. Tequio finds them three ways:
+  - **The process tree** under the stage's Claude Code process.
+  - **An environment marker** (`TEQUIO_STAGE_RUN`, plus Claude Code's own `CLAUDE_PID` and session id). This finds double-forked servers like `(npm start &)`, which leave the tree.
+  - **Where they run.** It also stops processes launchd adopted during the stage that run in the card's folder. macOS hides the environment of its own binaries, such as `/usr/bin/python3`.
+
 ## The board
 
 `tequio serve` runs the board and the dispatcher in one process on `http://127.0.0.1:4310` (`--port` to change). Open the link it prints; it contains a token that signs your browser in.
@@ -97,6 +150,9 @@ A hit stops the stage before the command runs. The card goes to Waiting with "Te
 tequio init [--vault <path>]       create .board/ with config.yaml; set the notes vault
 tequio new "<title>" [--ready]     create a research card (edit its body afterwards)
 tequio new "<title>" --type code --repo <path>   create a code card for an allowed repo
+tequio new "<title>" --type browse                a browser task
+tequio new "<title>" --type mixed --repo <path>   code plus the browser
+tequio browser                     open Tequio's browser profile to sign in to sites
 tequio ready <id>                  backlog → ready
 tequio run <id>                    run a ready card, or continue an in-progress one, until it stops
 tequio serve [--port N]            web board + dispatcher on 127.0.0.1 (default 4310)
@@ -106,6 +162,7 @@ tequio show <id>                   state, spend, run files, recent progress, and
 tequio approve <id>                plan gate → implement · failed verify → review · review → done (+ publish)
 tequio revise <id> "<changes>"     plan gate: redo the plan (same session) with your changes
 tequio answer <id> "<text>"        answer the agent's question (resumes the same session)
+tequio allow <id>                  let a stopped browser action go ahead once
 tequio send-back <id> "<changes>"  review or failed verify → implement, with your comment
 tequio budget <id> [--turns N] [--usd N]   change the budget; resumes a budget stop
 tequio retry <id>                  failed → rerun the stage it stopped at
@@ -119,10 +176,10 @@ Run them with `npm run tequio -- <command>` or `npx tsx src/cli.ts <command>`. U
 
 - **One session per stage.** Each stage gets the card body, `PROGRESS.md`, the earlier stage outputs and any notes (verify findings, your feedback). It returns a structured answer (`src/stages/envelope.ts`). Tequio writes that answer to the stage file and appends its summary to `PROGRESS.md`. Every raw SDK message goes to `logs/<stage>.jsonl`.
 - **Tools per stage** (`src/stages/definitions.ts`):
-  - Research: web search, web fetch, read files
+  - Research: web search, web fetch, read files; the browser for browse and mixed cards
   - Plan: read files
-  - Implement: Research's tools plus writes under `runs/<id>/work/`. For code cards: read, write and shell in the worktree, with no web.
-  - Verify: read files. For code cards: also the shell, to run the tests.
+  - Implement: Research's tools plus writes under `runs/<id>/work/`. For code cards: read, write and shell in the worktree, with no web. For browse cards: the browser instead of web search and fetch; mixed cards get both the code tools and the browser.
+  - Verify: read files. For code cards: also the shell, to run the tests. For browse and mixed cards: the browser, read-only.
 
   Each session gets exactly these tools in `dontAsk` mode, with path rules scoped to the run folder (or the worktree). A `PreToolUse` hook also denies any path outside it.
 - **State.** The card's frontmatter shows `status`, `stage`, `waiting_for` (`plan_approval | answer | budget | verify`) and `question`. `runs/<id>/state.json` holds what the dispatcher needs to continue:
@@ -152,7 +209,8 @@ Tests use `FakeExecutor` and scripted SDK streams; they never call the API. `tes
 
 Two scripts spend real API credit and are only run by hand:
 - `scripts/spike-sandbox.mts` checks that the sandbox holds under Tequio's options (about $0.05).
-- `scripts/live-check-m4.sh` sets up a demo repo and board for the Milestone 4 live check. Setting it up is free; running the cards is not.
+- `scripts/spike-browser.mts` checks the browser setup against a local test page (about $0.10).
+- `scripts/live-check-m4.sh` and `scripts/live-check-m5.sh` set up a demo repo, a local test site and a board for each milestone's live check. Setting them up is free; running the cards is not.
 
 - Server tests drive the Hono app through `app.request()`, with no network.
 - Web component tests (`web/test/`) run in jsdom.

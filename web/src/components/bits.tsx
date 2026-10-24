@@ -1,9 +1,10 @@
 import { useState, type ReactNode } from "react";
 import { renderMarkdown } from "../markdown";
 
-export function Markdown({ text, className = "" }: { text: string; className?: string }) {
+/** `cardId`: show that card's browser screenshots (browser/<file>.png) in the text. */
+export function Markdown({ text, className = "", cardId }: { text: string; className?: string; cardId?: string }) {
   // Sanitized in renderMarkdown; agent output is untrusted.
-  return <div className={`markdown ${className}`} dangerouslySetInnerHTML={{ __html: renderMarkdown(text) }} />;
+  return <div className={`markdown ${className}`} dangerouslySetInnerHTML={{ __html: renderMarkdown(text, { cardId }) }} />;
 }
 
 /** A button that asks once more before doing something hard to undo. */

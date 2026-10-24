@@ -31,14 +31,15 @@ export function lockHeld(lockPath: string): boolean {
 }
 
 /**
- * Take an exclusive lock file holding this process's pid. A lock left by a
- * process that no longer exists is treated as stale and replaced.
+ * Take an exclusive lock file holding this process's pid (and an optional
+ * label on the next line). A lock left by a process that no longer exists is
+ * treated as stale and replaced.
  */
-export function acquireLock(lockPath: string, what: string): () => void {
+export function acquireLock(lockPath: string, what: string, label?: string): () => void {
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const fd = openSync(lockPath, "wx");
-      writeSync(fd, String(process.pid));
+      writeSync(fd, label ? `${process.pid}\n${label}` : String(process.pid));
       closeSync(fd);
       return () => rmSync(lockPath, { force: true });
     } catch (err) {

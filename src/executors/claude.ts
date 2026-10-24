@@ -9,7 +9,9 @@ import {
 } from "@anthropic-ai/claude-agent-sdk";
 import { buildAgentEnv } from "../auth.js";
 import { TequioError } from "../types.js";
-import { findOutwardAction, type OutwardAction } from "./safety.js";
+import { BROWSER_SERVER, browserMcpServer, browserTools, hiddenBrowserTools, type BrowserMode } from "../browser.js";
+import { descendants, orphansIn, processesWithEnv, spawnClaudeCode, stopProcesses } from "./processes.js";
+import { checkBrowserAction, findOutwardAction, type BrowserSession, type OutwardAction } from "./safety.js";
 import type { Capability, Executor, StageRequest, StageResult } from "./types.js";
 
 const CAPABILITY_TOOLS: Record<Capability, string[]> = {
@@ -19,7 +21,9 @@ const CAPABILITY_TOOLS: Record<Capability, string[]> = {
   web_search: ["WebSearch"],
   web_fetch: ["WebFetch"],
   bash: ["Bash"],
+  // Browser tools come from Tequio's browser MCP server, not the built-in set.
   browser: [],
+  browser_read: [],
 };
 
 /** Added by the SDK when outputFormat is set; the agent returns its answer through it. */
@@ -28,11 +32,14 @@ const STRUCTURED_OUTPUT_TOOL = "StructuredOutput";
 const READ_TOOLS = new Set(["Read", "Glob", "Grep"]);
 const WRITE_TOOLS = new Set(["Write", "Edit", "NotebookEdit"]);
 
+/** Built-in tools for the capabilities. */
 export function toolsFor(capabilities: Capability[]): string[] {
-  if (capabilities.includes("browser")) {
-    throw new TequioError("Browser stages arrive in Milestone 5 (Claude in Chrome).");
-  }
   return [...new Set(capabilities.flatMap((c) => CAPABILITY_TOOLS[c]))];
+}
+
+/** The browser mode the capabilities ask for, if any. */
+export function browserModeFor(capabilities: Capability[]): BrowserMode | null {
+  return capabilities.includes("browser") ? "browse" : capabilities.includes("browser_read") ? "read" : null;
 }
 
 /** Absolute-path permission rule. `//abs/path` anchors at the filesystem root. */
@@ -128,20 +135,50 @@ export function checkToolCall(toolName: string, toolInput: unknown, policy: Tool
   return null;
 }
 
-/** Denies tools outside the stage, paths outside its folders, and Bash commands on the stop list. */
-export function pathGuardHook(policy: ToolPolicy, onBlocked?: (action: OutwardAction) => void): HookCallback {
+export interface GuardEvents {
+  /** An outward action was stopped; the stage should end. */
+  onBlocked?: (action: OutwardAction) => void;
+  /** An outward browser action went through on the person's Allow once. */
+  onAllowedOnce?: (action: OutwardAction) => void;
+}
+
+const BROWSER_PREFIX = `mcp__${BROWSER_SERVER}__`;
+
+/**
+ * Denies tools outside the stage, paths outside its folders, Bash commands on
+ * the stop list and browser actions the browser stop rules catch. `allowOnce`
+ * lets the first stopped browser action through (the person's Allow once).
+ */
+export function pathGuardHook(policy: ToolPolicy, events: GuardEvents = {}, opts: { allowOnce?: boolean } = {}): HookCallback {
   const deny = (reason: string) => ({
     hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "deny" as const, permissionDecisionReason: reason },
   });
+  const session: BrowserSession = {};
+  let allowance = opts.allowOnce ? 1 : 0;
   return async (input) => {
     if (input.hook_event_name !== "PreToolUse") return {};
     const reason = checkToolCall(input.tool_name, input.tool_input, policy);
     if (reason) return deny(reason);
+    if (input.tool_name.startsWith(BROWSER_PREFIX)) {
+      const tool = input.tool_name.slice(BROWSER_PREFIX.length);
+      const toolInput = (typeof input.tool_input === "object" && input.tool_input !== null ? input.tool_input : {}) as Record<string, unknown>;
+      const decision = checkBrowserAction(tool, toolInput, session);
+      if (!decision) return {};
+      if (!decision.block) return deny(decision.deny);
+      if (allowance > 0) {
+        allowance--;
+        events.onAllowedOnce?.(decision.block);
+        return {};
+      }
+      const action = { ...decision.block, allowable: true };
+      events.onBlocked?.(action);
+      return { ...deny(decision.deny), continue: false, stopReason: `Stopped before an outward action: ${action.command}` };
+    }
     if (input.tool_name !== "Bash") return {};
     const bash = checkBashCall(input.tool_input, policy);
     if (!bash) return {};
     if (bash.block) {
-      onBlocked?.(bash.block);
+      events.onBlocked?.(bash.block);
       return { ...deny(bash.deny), continue: false, stopReason: `Stopped before an outward action: ${bash.block.command}` };
     }
     return deny(bash.deny);
@@ -154,24 +191,33 @@ export function buildQueryOptions(
     env: Record<string, string>;
     abortController: AbortController;
     stderr?: (data: string) => void;
-    onBlocked?: (action: OutwardAction) => void;
-  },
+    /** Called with the pid of the Claude Code process the SDK starts. */
+    onSpawn?: (pid: number) => void;
+  } & GuardEvents,
 ): Options {
   const workDir = realish(req.workDir);
   const readDirs = [workDir, ...(req.readableDirs ?? []).map(realish)];
   const writableDirs = req.writableDirs.map(realish);
   const tools = toolsFor(req.capabilities);
   if (tools.includes("Bash") && !req.sandbox) throw new TequioError(`The ${req.stage} stage has Bash but no sandbox; refusing to run.`);
-  const policy: ToolPolicy = { cwd: workDir, tools, readRoots: readDirs, writeRoots: writableDirs };
+  const mode = browserModeFor(req.capabilities);
+  if (mode && !req.browser) throw new TequioError(`The ${req.stage} stage has the browser but no browser profile; refusing to run.`);
+  const browser = mode ? browserTools(mode) : [];
+  const policy: ToolPolicy = { cwd: workDir, tools: [...tools, ...browser], readRoots: readDirs, writeRoots: writableDirs };
   return {
     cwd: workDir,
     model: req.model,
     systemPrompt: req.systemPrompt,
     // `tools` is the exact tool set; `dontAsk` denies anything the allow rules don't cover.
     tools,
-    allowedTools: allowRulesFor(tools, readDirs, writableDirs),
+    allowedTools: [...allowRulesFor(tools, readDirs, writableDirs), ...browser],
     permissionMode: "dontAsk",
-    hooks: { PreToolUse: [{ hooks: [pathGuardHook(policy, ctx.onBlocked)] }] },
+    hooks: {
+      PreToolUse: [{ hooks: [pathGuardHook(policy, { onBlocked: ctx.onBlocked, onAllowedOnce: ctx.onAllowedOnce }, { allowOnce: req.browser?.allowOnce })] }],
+    },
+    ...(mode && req.browser
+      ? { mcpServers: { [BROWSER_SERVER]: browserMcpServer(req.browser) }, disallowedTools: hiddenBrowserTools(mode) }
+      : {}),
     ...(tools.includes("Bash") && req.sandbox ? { sandbox: sandboxFor(req.sandbox) } : {}),
     // No user/project/local settings, CLAUDE.md, MCP servers or skills from this machine.
     settingSources: [],
@@ -185,6 +231,8 @@ export function buildQueryOptions(
     persistSession: true,
     ...(req.resume ? { resume: req.resume.sessionId } : {}),
     ...(ctx.stderr ? { stderr: ctx.stderr } : {}),
+    // Tequio spawns Claude Code itself to know its pid: whatever the stage leaves running is stopped at the end.
+    spawnClaudeCodeProcess: (spawnOpts) => spawnClaudeCode(spawnOpts, (pid) => ctx.onSpawn?.(pid), ctx.stderr),
   };
 }
 
@@ -210,6 +258,7 @@ export interface RunContext {
   resumed?: { priorCostUsd: number };
   authProblem?: string;
   blocked?: OutwardAction;
+  allowedOnce?: OutwardAction;
   aborted?: boolean;
   thrown?: unknown;
   lastText?: string;
@@ -237,6 +286,7 @@ export function mapResult(result: SDKResultMessage | undefined, ctx: RunContext 
     costReported: true,
     sessionId: result?.session_id ?? ctx.sessionId,
     partialText: ctx.lastText,
+    ...(ctx.allowedOnce ? { allowedOnce: { command: ctx.allowedOnce.command, reason: ctx.allowedOnce.reason } } : {}),
   };
   if (ctx.authProblem) return { ...base, outcome: "error", errors: [ctx.authProblem] };
   if (ctx.blocked) return { ...base, outcome: "blocked", blocked: ctx.blocked, errors: [`Stopped before: ${ctx.blocked.command} (${ctx.blocked.reason})`] };
@@ -277,6 +327,9 @@ function assistantText(msg: SDKMessage): string | undefined {
   return text || undefined;
 }
 
+/** Numbers the stages this process runs, for TEQUIO_STAGE_RUN. */
+let stageRuns = 0;
+
 export class ClaudeExecutor implements Executor {
   readonly name = "claude" as const;
   readonly supportsResume = true;
@@ -288,24 +341,50 @@ export class ClaudeExecutor implements Executor {
       /** Injected in tests; defaults to the Agent SDK's query(). */
       queryFn?: typeof query;
       parentEnv?: NodeJS.ProcessEnv;
+      /** Injected in tests; how leftover processes are found and stopped. */
+      processes?: {
+        descendants: (root: number) => number[];
+        withEnv: (groups: string[][]) => number[];
+        orphansIn: (dirs: string[], withinSeconds: number) => number[];
+        stop: (pids: number[]) => Promise<number>;
+      };
     },
   ) {
     if (!opts.apiKey) throw new TequioError("ClaudeExecutor needs an API key.");
   }
 
   async runStage(req: StageRequest): Promise<StageResult> {
+    // Everything the stage's Claude Code process started (shells, a dev server, the browser server).
+    // Noted before the session ends: once Claude Code exits, its children are no longer under it.
+    let cliPid: number | undefined;
+    const processes = this.opts.processes ?? {
+      descendants: (root: number) => descendants(root),
+      withEnv: (groups: string[][]) => processesWithEnv(groups),
+      orphansIn: (dirs: string[], withinSeconds: number) => orphansIn(dirs, withinSeconds),
+      stop: (pids: number[]) => stopProcesses(pids),
+    };
+    // Inherited by every process the stage starts, even ones that leave the tree.
+    const stageRun = `${req.cardId}.${req.stage}.${req.attempt}.${process.pid}.${++stageRuns}`;
+    const startedAt = Date.now();
+    const started = new Set<number>();
+    const remember = () => {
+      if (cliPid) for (const pid of processes.descendants(cliPid)) started.add(pid);
+    };
+
     const abortController = new AbortController();
-    const onAbort = () => abortController.abort();
-    if (req.signal.aborted) abortController.abort();
-    req.signal.addEventListener("abort", onAbort, { once: true });
+    const abort = () => {
+      remember();
+      abortController.abort();
+    };
+    if (req.signal.aborted) abort();
+    req.signal.addEventListener("abort", abort, { once: true });
 
     const ctx: RunContext = { stderrTail: [], ...(req.resume ? { resumed: { priorCostUsd: req.resume.priorCostUsd } } : {}) };
     const options = buildQueryOptions(req, {
-      env: buildAgentEnv({
-        apiKey: this.opts.apiKey,
-        agentConfigDir: this.opts.agentConfigDir,
-        parentEnv: this.opts.parentEnv,
-      }),
+      env: {
+        ...buildAgentEnv({ apiKey: this.opts.apiKey, agentConfigDir: this.opts.agentConfigDir, parentEnv: this.opts.parentEnv }),
+        TEQUIO_STAGE_RUN: stageRun,
+      },
       abortController,
       stderr: (data) => {
         ctx.stderrTail!.push(...data.split("\n").filter(Boolean));
@@ -313,6 +392,12 @@ export class ClaudeExecutor implements Executor {
       },
       onBlocked: (action) => {
         ctx.blocked ??= action;
+      },
+      onAllowedOnce: (action) => {
+        ctx.allowedOnce ??= action;
+      },
+      onSpawn: (pid) => {
+        cliPid = pid;
       },
     });
 
@@ -326,14 +411,18 @@ export class ClaudeExecutor implements Executor {
           req.onSession?.(msg.session_id);
           if (msg.apiKeySource !== "ANTHROPIC_API_KEY") {
             ctx.authProblem = `Refusing to run: the session authenticated with "${msg.apiKeySource}", not the Tequio API key.`;
-            abortController.abort();
+            abort();
             break;
           }
         } else if (msg.type === "result") {
+          // The answer is in. Don't wait for Claude Code to exit: it waits for any background
+          // task the agent left running (a dev server), which may never end.
           result = msg;
+          remember();
+          break;
         } else if (ctx.blocked && msg.type === "assistant") {
           // The hook asked the session to stop; if it carries on anyway, stop it here.
-          abortController.abort();
+          abort();
           break;
         } else {
           ctx.lastText = assistantText(msg) ?? ctx.lastText;
@@ -343,10 +432,21 @@ export class ClaudeExecutor implements Executor {
       // A single-shot query() throws after yielding an error result; keep that result.
       ctx.thrown = err;
     } finally {
-      req.signal.removeEventListener("abort", onAbort);
-      if (!result) q.close?.();
+      req.signal.removeEventListener("abort", abort);
+      remember();
+      q.close?.();
     }
+    // The sandbox keeps the agent from stopping what it started; Tequio does it.
+    const markers = [
+      [`TEQUIO_STAGE_RUN=${stageRun}`],
+      ...(cliPid && ctx.sessionId ? [[`CLAUDE_PID=${cliPid}`, `CLAUDE_CODE_SESSION_ID=${ctx.sessionId}`]] : []),
+    ];
+    for (const pid of processes.withEnv(markers)) if (pid !== cliPid) started.add(pid);
+    const seconds = Math.ceil((Date.now() - startedAt) / 1000) + 1;
+    for (const pid of processes.orphansIn([req.workDir, ...req.writableDirs], seconds)) started.add(pid);
+    const stopped = started.size ? await processes.stop([...started]) : 0;
     ctx.aborted = req.signal.aborted;
-    return mapResult(result, ctx);
+    const mapped = mapResult(result, ctx);
+    return stopped ? { ...mapped, stoppedProcesses: stopped } : mapped;
   }
 }

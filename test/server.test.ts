@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readCard } from "../src/card.js";
@@ -167,6 +167,51 @@ describe("cards API", () => {
     const late = await t.send("PATCH", "/api/cards/1/settings", { repo });
     expect(late.status).toBe(400);
     expect(((await late.json()) as { error: string }).error).toMatch(/only change in Backlog or Ready/);
+  });
+
+  it("creates browse cards without a repo and mixed cards only with an allowed one", async () => {
+    const repo = tempDir("tequio-repo-");
+    const t = setup({ config: { repos: { allow: [repo] } } });
+    expect(await (await t.send("POST", "/api/cards", { title: "Get invoices", type: "browse" })).json()).toMatchObject({ type: "browse", repo: null });
+    expect((await t.send("POST", "/api/cards", { title: "Fix page", type: "mixed" })).status).toBe(400);
+    expect((await t.send("POST", "/api/cards", { title: "Get", type: "browse", repo })).status).toBe(400);
+    expect(await (await t.send("POST", "/api/cards", { title: "Fix page", type: "mixed", repo })).json()).toMatchObject({ type: "mixed", repo });
+  });
+
+  it("serves a card's browser screenshots and nothing else from its run folder", async () => {
+    const t = setup();
+    writeCard(t.board);
+    const dir = join(t.board.runDir("0007"), "browser");
+    mkdirSync(dir, { recursive: true });
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+    writeFileSync(join(dir, "page-1.png"), png);
+    writeFileSync(join(dir, "page.svg"), "<svg/>");
+    writeFileSync(join(t.board.runDir("0007"), "state.json"), "{}");
+    symlinkSync("/etc/hosts", join(dir, "hosts.png"));
+
+    const ok = await t.get("/api/cards/7/browser/page-1.png");
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get("content-type")).toBe("image/png");
+    expect(ok.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(Buffer.from(await ok.arrayBuffer())).toEqual(png);
+    for (const bad of ["page.svg", "..%2Fstate.json", "hosts.png", "missing.png", ".hidden.png"]) {
+      expect((await t.get(`/api/cards/7/browser/${bad}`)).status).toBe(404);
+    }
+  });
+
+  it("allows a stopped browser action once through the actions endpoint", async () => {
+    const t = setup();
+    writeCard(t.board);
+    const fake = new FakeExecutor({
+      research: { outcome: "blocked", blocked: { command: 'click "Submit"', reason: "submits", allowable: true } },
+      "research@resume": {},
+    });
+    await runCard({ board: t.board, config: t.config, getExecutor: () => fake }, "7");
+    const view = (await (await t.get("/api/board")).json()) as BoardResponse;
+    expect(view.cards[0]).toMatchObject({ answerKind: "blocked", canAllowOnce: true });
+    const res = await t.send("POST", "/api/cards/7/actions/allow", {});
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ message: "Allowed once. Card 0007 is queued.", card: { status: "in_progress" } });
   });
 
   it("edits the body and reports conflicts", async () => {

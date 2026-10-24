@@ -43,9 +43,9 @@ describe("findWork", () => {
     mkdirSync(t.board.runDir("0005"), { recursive: true });
     writeFileSync(join(t.board.runDir("0005"), ".lock"), String(process.ppid)); // running elsewhere
     expect(findWork(t.deps)).toEqual([
-      { id: "0002", reason: "continue" },
-      { id: "0001", reason: "ready" },
-      { id: "0003", reason: "ready" },
+      { id: "0002", reason: "continue", needsBrowser: false },
+      { id: "0001", reason: "ready", needsBrowser: false },
+      { id: "0003", reason: "ready", needsBrowser: false },
     ]);
   });
 
@@ -56,7 +56,7 @@ describe("findWork", () => {
     expect(findWork(t.deps)).toEqual([]);
     const raised = readCard(path);
     writeFileSync(path, `---\n${raised.frontmatter.replace("max_usd: 5", "max_usd: 9")}\n---\n${raised.body}`);
-    expect(findWork(t.deps)).toEqual([{ id: "0001", reason: "continue" }]);
+    expect(findWork(t.deps)).toEqual([{ id: "0001", reason: "continue", needsBrowser: false }]);
     expect(loadState(t.board.runDir("0001"))!.next).toMatchObject({ stage: "research", resume: { sessionId: "fake-session-1" } });
   });
 
@@ -65,7 +65,7 @@ describe("findWork", () => {
     t.add("0001");
     writeFileSync(join(t.board.cardsDir, "0002-broken.card.md"), "no frontmatter");
     const errors: string[] = [];
-    expect(findWork(t.deps, (p) => errors.push(p))).toEqual([{ id: "0001", reason: "ready" }]);
+    expect(findWork(t.deps, (p) => errors.push(p))).toEqual([{ id: "0001", reason: "ready", needsBrowser: false }]);
     expect(errors).toEqual([join(t.board.cardsDir, "0002-broken.card.md")]);
   });
 });

@@ -133,7 +133,7 @@ function Outputs({ detail, refreshKey }: { detail: CardDetail; refreshKey: numbe
         ))}
       </div>
       {error && <Notice tone="error">{error}</Notice>}
-      {text !== null && <Markdown text={text} className="markdown--doc" />}
+      {text !== null && <Markdown text={text} className="markdown--doc" cardId={detail.id} />}
     </div>
   );
 }

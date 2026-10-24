@@ -23,6 +23,15 @@ describe("renderMarkdown", () => {
     expect(renderMarkdown("![t](data:image/png;base64,AAAA)")).toContain('<img src="data:image/png;base64,AAAA"');
   });
 
+  it("shows a card's own screenshots, and only when rendering that card's output", () => {
+    expect(renderMarkdown("![Order page](browser/page-1.png)", { cardId: "0007" })).toContain('<img src="/api/cards/0007/browser/page-1.png" alt="Order page">');
+    expect(renderMarkdown("![x](./browser/shot.JPG)", { cardId: "0007" })).toContain('src="/api/cards/0007/browser/shot.JPG"');
+    expect(renderMarkdown("![x](browser/page-1.png)")).not.toContain("<img");
+    for (const src of ["browser/../state.json", "browser/x.svg", "/api/cards/0008/browser/a.png", "../browser/a.png", "browser/.x.png"]) {
+      expect(renderMarkdown(`![x](${src})`, { cardId: "0007" })).not.toContain("<img");
+    }
+  });
+
   it("opens links in a new tab without a referrer", () => {
     expect(renderMarkdown("[Qdrant](https://qdrant.tech)")).toBe(
       '<p><a href="https://qdrant.tech" target="_blank" rel="noopener noreferrer">Qdrant</a></p>\n',

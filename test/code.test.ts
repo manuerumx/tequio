@@ -280,7 +280,7 @@ describe("code cards", () => {
 
   it("is picked up by the dispatcher", () => {
     const t = setup();
-    expect(findWork({ board: t.board, config: DEFAULT_CONFIG })).toEqual([{ id: "0007", reason: "ready" }]);
+    expect(findWork({ board: t.board, config: DEFAULT_CONFIG })).toEqual([{ id: "0007", reason: "ready", needsBrowser: false }]);
   });
 });
 

@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { nextActionHint } from "../actions.js";
+import { browserHolder, nextStageNeedsBrowser } from "../browser.js";
 import type { Board } from "../board.js";
 import { bodyHash, effectiveBudget, readCard, type Card } from "../card.js";
 import type { Config } from "../config.js";
@@ -34,6 +35,7 @@ function stateOf(runDir: string) {
 export function cardView(board: Board, config: Config, card: Card, state = stateOf(board.runDir(card.fm.id))): CardView {
   const { fm } = card;
   const budget = effectiveBudget(config, fm);
+  const running = lockHeld(join(board.runDir(fm.id), ".lock"));
   return {
     id: fm.id,
     title: fm.title,
@@ -48,12 +50,14 @@ export function cardView(board: Board, config: Config, card: Card, state = state
     budget: { maxTurns: budget.max_turns, maxUsd: budget.max_usd },
     gatePlan: fm.gate_plan,
     gatePlanEffective: fm.gate_plan ?? config.gates.plan,
-    running: lockHeld(join(board.runDir(fm.id), ".lock")),
+    running,
     needsYou: fm.status === "waiting" || fm.status === "review",
     hint: nextActionHint(fm),
     repo: fm.repo,
     branch: state?.code?.branch ?? null,
     answerKind: fm.waiting_for === "answer" && state?.pending?.kind === "answer" ? state.pending.reason : null,
+    canAllowOnce: fm.waiting_for === "answer" && state?.pending?.kind === "answer" && state.pending.reason === "blocked" && !!state.pending.allowable,
+    waitingForBrowser: (fm.status === "ready" || (fm.status === "in_progress" && !running)) && nextStageNeedsBrowser(board, fm) ? browserHolder(board) : null,
     updatedAt: statSync(card.path).mtime.toISOString(),
   };
 }

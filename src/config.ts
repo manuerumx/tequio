@@ -38,6 +38,11 @@ export const ConfigSchema = z.object({
     verify: StageConfigSchema,
   }),
   repos: z.object({ allow: z.array(z.union([z.string().min(1), RepoEntrySchema])) }),
+  browser: z.object({
+    /** false: a Chrome window you can watch and step into. */
+    headless: z.boolean(),
+    channel: z.enum(["chrome", "msedge"]),
+  }),
   notes: z.object({ vault: z.string().nullable() }),
 });
 export type Config = z.infer<typeof ConfigSchema>;
@@ -55,6 +60,7 @@ export const DEFAULT_CONFIG: Config = {
     verify: { executor: "claude", model: "claude-sonnet-5-5" },
   },
   repos: { allow: [] },
+  browser: { headless: false, channel: "chrome" },
   notes: { vault: null },
 };
 
@@ -82,6 +88,10 @@ stages:                     # executor and model per stage; cards may override
 
 repos:                      # code cards may only use repos listed here
   allow: []                 # a path, or { path: ~/src/app, setup: npm ci, test: npm test }
+
+browser:                    # browse and mixed cards; one card uses the browser at a time
+  headless: false           # true hides the window
+  channel: chrome           # chrome | msedge (installed); profile in .board/browser-profile
 
 notes:
   vault: null               # Obsidian vault path for finished research cards

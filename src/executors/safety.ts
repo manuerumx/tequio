@@ -12,9 +12,11 @@ import { homedir, tmpdir } from "node:os";
 import { basename, isAbsolute, relative, resolve } from "node:path";
 
 export interface OutwardAction {
-  /** The simple command that matched, as written. */
+  /** The simple command that matched, as written (or the browser action, described). */
   command: string;
   reason: string;
+  /** Browser actions may be allowed once by the person; shell actions never are. */
+  allowable?: boolean;
 }
 
 export interface ScanContext {
@@ -467,4 +469,79 @@ function findIn(command: string, cwd: string | null, ctx: ScanContext, depth: nu
 /** The first outward or irreversible action in a Bash command, or null. */
 export function findOutwardAction(command: string, ctx: ScanContext): OutwardAction | null {
   return findIn(command, ctx.cwd, ctx, 0);
+}
+
+/*
+ * Browser stop rules. The browser has no sandbox: these read the element the
+ * agent names (its `element` description and `target` selector) and stop
+ * clicks and keys that look like submitting, sending, buying, posting or
+ * deleting. Best effort by design; the person can allow one such action.
+ */
+
+const OUTWARD_WORDS =
+  /\b(submit|send|post|publish|reply|comment|share|tweet|buy|purchase|pay|payment|checkout|check out|place order|order now|book|reserve|subscribe|unsubscribe|sign ?up|register|create account|delete|remove|confirm|transfer|donate|apply|invite|merge|deploy|save|upload|accept|agree)\b/i;
+const SEARCH_LIKE = /\b(search|find|filter|query|look ?up)\b/i;
+const SAFE_URL = /^(https?:|about:blank$)/i;
+const INTERACTIONS = new Set(["browser_click", "browser_hover", "browser_type", "browser_select_option", "browser_drag"]);
+const WITH_FILENAME = new Set(["browser_snapshot", "browser_find", "browser_take_screenshot", "browser_console_messages", "browser_network_requests"]);
+
+/** What one browser session remembers between calls (the last field typed into). */
+export interface BrowserSession {
+  lastTyped?: string;
+}
+
+export type BrowserDecision = { deny: string; block?: OutwardAction } | null;
+
+/** The element as the agent named it, in quotes of our own (its quotes become single ones). */
+const quote = (s: string) => `"${shorten(s.replace(/"/g, "'"))}"`;
+function shorten(s: string, n = 140): string {
+  const one = s.replace(/\s+/g, " ").trim();
+  return one.length > n ? `${one.slice(0, n - 1)}…` : one;
+}
+
+/** Check one browser tool call (`tool` without its mcp__browser__ prefix). */
+export function checkBrowserAction(tool: string, input: Record<string, unknown>, session: BrowserSession): BrowserDecision {
+  const str = (k: string) => (typeof input[k] === "string" ? (input[k] as string) : "");
+  const described = `${str("element")} ${str("target")}`.trim();
+
+  if (tool === "browser_navigate" || (tool === "browser_tabs" && str("url"))) {
+    const url = str("url").trim();
+    if (!SAFE_URL.test(url)) return { deny: `Only http and https pages can be opened, not ${quote(url)}.` };
+  }
+  if (WITH_FILENAME.has(tool) && str("filename")) {
+    return { deny: "Leave out filename: Tequio saves browser files to the run's browser/ folder for you." };
+  }
+  if (INTERACTIONS.has(tool) && !str("element").trim() && !(tool === "browser_drag" && str("startElement").trim())) {
+    return { deny: "Describe the element you act on in `element` (for example \"Search box\" or \"Next page link\")." };
+  }
+
+  const stop = (what: string, why: string): BrowserDecision => ({
+    deny: `Stopped: ${why}. The person has been asked whether to allow it.`,
+    block: { command: what, reason: why },
+  });
+  if (tool === "browser_click" && OUTWARD_WORDS.test(described)) {
+    return stop(`click ${quote(described)}`, "it looks like it submits, sends, buys, posts or deletes something");
+  }
+  if (tool === "browser_type") {
+    session.lastTyped = described;
+    if (input.submit === true && !SEARCH_LIKE.test(described)) {
+      return stop(`type into ${quote(described)} and press Enter`, "pressing Enter there may submit a form");
+    }
+  }
+  if (tool === "browser_fill_form") {
+    const fields = Array.isArray(input.fields) ? (input.fields as Record<string, unknown>[]) : [];
+    const last = fields.at(-1);
+    if (last) session.lastTyped = `${last.element ?? ""} ${last.name ?? ""}`.trim();
+  }
+  if (tool === "browser_press_key" && /^(Enter|NumpadEnter)$/i.test(str("key")) && !SEARCH_LIKE.test(session.lastTyped ?? "")) {
+    return stop(`press Enter${session.lastTyped ? ` in ${quote(session.lastTyped)}` : ""}`, "pressing Enter there may submit a form");
+  }
+  if (tool === "browser_handle_dialog" && input.accept === true) {
+    return stop("accept a page dialog", "confirm dialogs usually guard a submit or delete");
+  }
+  if (tool === "browser_drag") {
+    const drag = `${str("startElement")} ${str("endElement")}`;
+    if (OUTWARD_WORDS.test(drag)) return stop(`drag ${quote(drag)}`, "it looks like it deletes or moves something for good");
+  }
+  return null;
 }

@@ -12,6 +12,11 @@ import { slugify, type CardFrontmatter } from "./card.js";
 import type { Config } from "./config.js";
 import { expandHome } from "./publish.js";
 
+/** Code and mixed cards work in a worktree of a repo. */
+export function usesRepo(type: CardFrontmatter["type"]): boolean {
+  return type === "code" || type === "mixed";
+}
+
 export interface RepoEntry {
   /** Absolute, symlinks resolved. */
   path: string;

@@ -5,7 +5,7 @@ import { effectiveBudget, readCard, updateCard, type Card, type CardFrontmatter 
 import type { Config } from "./config.js";
 import { acquireLock, lockHeld } from "./fsutil.js";
 import { appendProgress, ensureProgress } from "./progress.js";
-import { boardBaseDir, findAllowedRepo } from "./code.js";
+import { boardBaseDir, findAllowedRepo, usesRepo } from "./code.js";
 import { branchExists, removeWorktree, renameBranch } from "./git.js";
 import { publishResearch } from "./publish.js";
 import { cancelRequestPath, recoveryStep } from "./runner.js";
@@ -153,6 +153,35 @@ export function answer(ctx: ActionContext, id: string, text: string): string {
   });
 }
 
+/**
+ * Let a stopped browser action go ahead once: the stage's session resumes and
+ * its first outward action passes the stop rules; any further one stops again.
+ * Shell actions (git push and the like) can never be allowed.
+ */
+export function allowOnce(ctx: ActionContext, id: string): string {
+  return withCard(ctx, id, (c) => {
+    const { fm } = c.card;
+    const pending = c.state.pending;
+    if (fm.status !== "waiting" || fm.waiting_for !== "answer" || pending?.kind !== "answer" || pending.reason !== "blocked") {
+      refuse(fm, "allow");
+    }
+    if (!pending.allowable) {
+      throw new TequioError(`Card ${fm.id} was stopped before a shell action, which Tequio never runs. Answer it or cancel it instead.`);
+    }
+    const stopped = pending.stopped ?? pending.question;
+    c.state.feedback.push({ kind: "answer", stage: pending.stage, text: `Allowed once: ${stopped}`, at: new Date().toISOString() });
+    const step: Step = {
+      stage: pending.stage,
+      attempt: pending.attempt,
+      allowOnce: true,
+      notes: [{ heading: NOTE_HEADINGS.earlierAnswer, text: `Tequio stopped the stage before: ${stopped}\n\nThe person allowed that action once. Do exactly that action, once.` }],
+      ...(pending.sessionId ? { resume: { sessionId: pending.sessionId, message: resumeMessages.allowed(pending.stage, stopped) } } : {}),
+    };
+    queue(ctx, c, step, "allowed once", `You allowed once: ${stopped}`);
+    return queuedMessage(fm, "Allowed once.");
+  });
+}
+
 export function sendBack(ctx: ActionContext, id: string, comment: string): string {
   return withCard(ctx, id, (c) => {
     const { fm } = c.card;
@@ -282,7 +311,7 @@ export function checkRepo(ctx: ActionContext, repo: string): void {
 export function setRepo(ctx: ActionContext, id: string, repo: string): string {
   const path = ctx.board.findCardPath(id);
   const { fm } = readCard(path);
-  if (fm.type !== "code") throw new TequioError(`Card ${fm.id} is a ${fm.type} card; only code cards have a repo.`);
+  if (!usesRepo(fm.type)) throw new TequioError(`Card ${fm.id} is a ${fm.type} card; only code and mixed cards have a repo.`);
   if (fm.status !== "backlog" && fm.status !== "ready") {
     throw new TequioError(`Card ${fm.id} is ${describe(fm)}; its repo can only change in Backlog or Ready.`);
   }

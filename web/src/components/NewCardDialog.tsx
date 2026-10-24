@@ -4,7 +4,20 @@ import { CARD_BODY_TEMPLATE } from "../../../src/shared/templates";
 import { api } from "../api";
 import type { Notify } from "./ActionPanel";
 
-type NewType = "research" | "code";
+type NewType = "research" | "code" | "browse" | "mixed";
+
+const TYPES: { value: NewType; label: string; hint: string }[] = [
+  { value: "research", label: "Research", hint: "A report from the web, published to your notes vault." },
+  { value: "code", label: "Code", hint: "A change on its own branch in a worktree of the repo. Tequio commits locally and never pushes." },
+  { value: "browse", label: "Browse", hint: "A task done in Tequio's browser profile. Submits, sends and purchases stop for your OK." },
+  { value: "mixed", label: "Mixed", hint: "A code change that can also use the browser, e.g. to check a local dev server." },
+];
+const PLACEHOLDERS: Record<NewType, string> = {
+  research: "Compare vector databases for Distill",
+  code: "Add CSV export to the reports page",
+  browse: "Collect this month's invoices from the billing portal",
+  mixed: "Fix the login form and check it at localhost:3000",
+};
 
 export function NewCardDialog({
   open,
@@ -38,7 +51,8 @@ export function NewCardDialog({
     if (!repos.some((r) => r.label === repo)) setRepo(repos[0]?.label ?? "");
   }, [repos, repo]);
 
-  const needsRepo = type === "code" && !repo;
+  const withRepo = type === "code" || type === "mixed";
+  const needsRepo = withRepo && !repo;
 
   return (
     <dialog ref={ref} className="dialog" onClose={onClose} aria-labelledby="new-card-title">
@@ -48,7 +62,7 @@ export function NewCardDialog({
           e.preventDefault();
           setBusy(true);
           api
-            .create({ title: title.trim(), body, ready, type, ...(type === "code" ? { repo } : {}) })
+            .create({ title: title.trim(), body, ready, type, ...(withRepo ? { repo } : {}) })
             .then((card) => {
               notify(`Created card ${card.id}${ready ? " in Ready" : ""}.`, "ok");
               setTitle("");
@@ -62,14 +76,15 @@ export function NewCardDialog({
         <h2 id="new-card-title">New card</h2>
         <fieldset className="segmented">
           <legend>Type</legend>
-          {(["research", "code"] as const).map((t) => (
-            <label key={t} className={type === t ? "segmented__on" : ""}>
-              <input type="radio" name="new-card-type" checked={type === t} onChange={() => setType(t)} />
-              {t === "research" ? "Research" : "Code"}
+          {TYPES.map((t) => (
+            <label key={t.value} className={type === t.value ? "segmented__on" : ""}>
+              <input type="radio" name="new-card-type" checked={type === t.value} onChange={() => setType(t.value)} />
+              {t.label}
             </label>
           ))}
         </fieldset>
-        {type === "code" &&
+        <p className="muted small">{TYPES.find((t) => t.value === type)!.hint}</p>
+        {withRepo &&
           (repos.length ? (
             <label>
               Repo
@@ -80,9 +95,6 @@ export function NewCardDialog({
                   </option>
                 ))}
               </select>
-              <span className="muted small">
-                The card works on its own branch in a worktree of this repo. Tequio commits locally and never pushes.
-              </span>
             </label>
           ) : (
             <p className="notice notice--attention">No repos are allowed yet. Add one under repos.allow in config.yaml, then reopen this dialog.</p>
@@ -95,7 +107,7 @@ export function NewCardDialog({
             maxLength={200}
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            placeholder={type === "code" ? "Add CSV export to the reports page" : "Compare vector databases for Distill"}
+            placeholder={PLACEHOLDERS[type]}
           />
         </label>
         <label>
@@ -106,7 +118,6 @@ export function NewCardDialog({
           <input type="checkbox" checked={ready} onChange={(e) => setReady(e.target.checked)} />
           Add to Ready (the dispatcher starts it)
         </label>
-        <p className="muted small">Browser cards arrive in a later milestone.</p>
         <div className="dialog__actions">
           <button type="button" className="btn" onClick={onClose}>
             Cancel

@@ -1,10 +1,11 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono, type Context } from "hono";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import {
+  allowOnce,
   answer,
   approve,
   cancel,
@@ -20,7 +21,7 @@ import {
   type ActionContext,
 } from "../actions.js";
 import type { Board } from "../board.js";
-import { allowedRepos, boardBaseDir } from "../code.js";
+import { allowedRepos, boardBaseDir, usesRepo } from "../code.js";
 import { readCard, writeCardBody } from "../card.js";
 import type { Config } from "../config.js";
 import type { ActionName, BoardEvent, BoardResponse, Stage } from "../shared/api-types.js";
@@ -48,7 +49,7 @@ const CreateSchema = z.object({
   title: z.string().trim().min(1).max(200),
   body: z.string().max(200_000).optional(),
   ready: z.boolean().optional(),
-  type: z.enum(["research", "code"]).optional(),
+  type: z.enum(["research", "code", "browse", "mixed"]).optional(),
   repo: z.string().trim().min(1).max(1000).optional(),
 });
 const BodySchema = z.object({ body: z.string().max(200_000), baseHash: z.string() });
@@ -106,11 +107,11 @@ export function createApp(opts: AppOptions): Hono {
   app.post("/api/cards", async (c) => {
     const input = await json(c, CreateSchema);
     const type = input.type ?? "research";
-    if (type === "code") {
-      if (!input.repo) throw new TequioError("A code card needs a repo.");
+    if (usesRepo(type)) {
+      if (!input.repo) throw new TequioError(`A ${type} card needs a repo.`);
       checkRepo(ctx(), input.repo);
     } else if (input.repo) {
-      throw new TequioError("Only code cards have a repo.");
+      throw new TequioError("Only code and mixed cards have a repo.");
     }
     const created = board.createCard(input.title, type, input.ready ? "ready" : "backlog", input.body, input.repo ?? null);
     changed();
@@ -148,6 +149,7 @@ export function createApp(opts: AppOptions): Hono {
       approve: () => approve(ctx(), id),
       revise: () => revise(ctx(), id, need("the changes you want")),
       answer: () => answer(ctx(), id, need("an answer")),
+      allow: () => allowOnce(ctx(), id),
       "send-back": () => sendBack(ctx(), id, need("what to change")),
       retry: () => retry(ctx(), id),
       cancel: () => cancel(ctx(), id),
@@ -180,6 +182,18 @@ export function createApp(opts: AppOptions): Hono {
     const path = join(board.runDir(fm.id), name);
     if (!existsSync(path)) return c.json({ error: `${name} does not exist yet.` }, 404);
     return c.text(readFileSync(path, "utf8"), 200, { "content-type": "text/markdown; charset=utf-8" });
+  });
+
+  // Browser screenshots in the run folder, for images in result.md and verify.md. Only plain PNG/JPEG files there.
+  app.get("/api/cards/:id/browser/:name", (c) => {
+    const name = c.req.param("name");
+    const m = /^[\w.-]+\.(png|jpe?g)$/i.exec(name);
+    if (!m || name.startsWith(".")) return c.json({ error: `${name} is not a screenshot the board can show.` }, 404);
+    const { fm } = readCard(board.findCardPath(c.req.param("id")));
+    const path = join(board.runDir(fm.id), "browser", name);
+    if (!existsSync(path) || !lstatSync(path).isFile()) return c.json({ error: `${name} does not exist.` }, 404);
+    const type = m[1]!.toLowerCase() === "png" ? "image/png" : "image/jpeg";
+    return c.body(readFileSync(path), 200, { "content-type": type, "x-content-type-options": "nosniff" });
   });
 
   const heartbeat = opts.heartbeatMs ?? 15_000;

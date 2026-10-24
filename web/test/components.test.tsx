@@ -29,6 +29,8 @@ function card(over: Partial<CardView> = {}): CardView {
     repo: null,
     branch: null,
     answerKind: null,
+    canAllowOnce: false,
+    waitingForBrowser: null,
     updatedAt: "2026-10-23T12:00:00Z",
     ...over,
   };
@@ -98,6 +100,25 @@ describe("ActionPanel", () => {
     );
     expect(screen.getByText("Tequio stopped the agent:")).toBeTruthy();
     expect(buttons()).toEqual(["Send answer", "Cancel run"]);
+  });
+
+  it("offers Allow once only for a stopped browser action", async () => {
+    const fetch = mockFetch();
+    render(
+      <ActionPanel
+        card={card({ status: "waiting", waitingFor: "answer", answerKind: "blocked", canAllowOnce: true, question: "Stopped before an outward action in the browser." })}
+        notify={() => {}}
+      />,
+    );
+    expect(buttons()).toEqual(["Send answer", "Allow once", "Cancel run"]);
+    fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
+    fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/cards/0007/actions/allow", expect.anything()));
+  });
+
+  it("says when a card is waiting for the browser", () => {
+    render(<ActionPanel card={card({ status: "in_progress", waitingForBrowser: "card 0003" })} notify={() => {}} />);
+    expect(screen.getByText(/Waiting for the browser: card 0003 has it/)).toBeTruthy();
   });
 
   it("tells a code card's reviewer about the branch", () => {

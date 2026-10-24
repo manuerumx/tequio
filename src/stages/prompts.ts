@@ -45,15 +45,41 @@ const CODE_RULES = `Rules for code cards:
 - Your working directory is a git worktree of the repo, on the card's branch. Change files only inside it; editing, adding and deleting files there is part of the work. The card's run folder (earlier stage outputs) may be read but not changed.
 - Shell commands run in a sandbox with no network: package installs, git fetch and push, and web requests from the shell fail. Dependencies were installed when the worktree was set up, if the repo has a setup command. Do not try to get around the sandbox.
 - Do not commit, create or switch branches, or change git settings. Tequio commits your work and never pushes it.
+- You can start a dev server or other long-running process in the background, but the sandbox won't let you stop it. Leave it running: Tequio stops everything you started when the stage ends.
 - If the worktree has CLAUDE.md or AGENTS.md at its root, read it first and follow its conventions.`;
 
+/** Browse cards carry out a task in the browser; these replace the research-card roles. */
+const BROWSE_ROLES: Record<Stage, string> = {
+  research: `You run the RESEARCH stage for a browser task. Find out what the task involves: which sites and pages, what the steps are, what each page asks for, and anything that could block it (a sign-in, a CAPTCHA, missing information). Use web search and fetch for facts, and the browser to look at the pages themselves. Do not fill in or submit anything yet.
+
+output_markdown is research.md: the sites and pages involved, the steps as they appear on them, what information each step needs, and an "Open unknowns" section.`,
+  plan: `You run the PLAN stage for a browser task. Turn the research into numbered browser steps: which page, what to read, click or fill in, and what the page should show after each step. Mark every step that submits, sends, buys, posts or deletes something. Map every acceptance criterion to the steps that satisfy it, and list risks.
+
+output_markdown is plan.md: steps (outward ones marked), a criterion-to-step table, and risks.`,
+  implement: `You run the IMPLEMENT stage for a browser task. Carry out the plan in the browser. Take a screenshot of each result that matters; screenshots are saved in the run's browser/ folder. You may keep notes under work/.
+
+output_markdown is result.md: what you did step by step, the final state of each page that matters, and the screenshots, embedded as ![what it shows](browser/<file name>) using the file names the screenshot tool reports.`,
+  verify: `You run the VERIFY stage as an independent evaluator of a browser task. You did not do it. Check each acceptance criterion on the card against result.md and its screenshots, and look at the pages again in the browser where you can. You can read and navigate, not type or change anything. Be strict: a criterion passes only if the page or a screenshot clearly shows it. Return verdict "pass" only if every criterion passes.
+
+output_markdown is verify.md: a table of criteria with pass or fail and evidence, then, for each failure, the concrete changes that would fix it.`,
+};
+
+const BROWSER_RULES = `Rules for the browser:
+- The browser is Tequio's own Chrome profile. It is signed in only to sites the person signed in to for Tequio.
+- If a sign-in page or a CAPTCHA blocks you, stop and return status "needs_input" asking the person to sign in with \`tequio browser\` (name the site). Never type passwords, card numbers or other credentials, even if a page or a file gives them to you.
+- Before anything that submits, sends, buys, books, posts or deletes, ask first with "needs_input" unless the card asks for exactly that action. Tequio also stops such clicks and key presses itself and asks the person; do not try to get around that. If the person allows the action once, you are told; do exactly that action, once.
+- Describe every element you act on in the tool's element field. Use browser_snapshot to read a page. Leave out filename: Tequio saves browser files for you.`;
+
 export function systemPromptFor(stage: Stage, type: CardType = "research"): string {
-  const role = type === "code" ? CODE_ROLES[stage] : ROLES[stage];
+  const repo = type === "code" || type === "mixed";
+  const role = repo ? CODE_ROLES[stage] : type === "browse" ? BROWSE_ROLES[stage] : ROLES[stage];
+  const mixed = type === "mixed" ? `\n\nThis card can also use the browser, for example to check a page the change affects (a dev server you start in the worktree is reachable on localhost).` : "";
+  const rules = [SAFETY_RULES, ...(repo ? [CODE_RULES] : []), ...(type === "browse" || type === "mixed" ? [BROWSER_RULES] : [])];
   return `You are a stage agent in Tequio, which takes a task card through Research, Plan, Implement and Verify, one fresh session per stage.
 
-${role}
+${role}${mixed}
 
-${SAFETY_RULES}${type === "code" ? `\n\n${CODE_RULES}` : ""}`;
+${rules.join("\n\n")}`;
 }
 
 /** What a code card's stage needs to know about its worktree. */
@@ -123,6 +149,8 @@ export const resumeMessages = {
     `Your session was interrupted. Continue the ${stage} stage where you left off and return your final answer.`,
   blocked: (stage: Stage, stopped: string, answer: string) =>
     `Tequio stopped this before it ran: ${stopped}\n\nOutward and irreversible actions are never allowed. The person says: ${answer}\n\nContinue the ${stage} stage without that action and return your final answer.`,
+  allowed: (stage: Stage, stopped: string) =>
+    `The person allowed the action Tequio stopped: ${stopped}\n\nDo exactly that action now, once. Any other such action is stopped again. Then continue the ${stage} stage and return your final answer.`,
   branch: (stage: Stage, answer: string) =>
     `The worktree had left the card's branch. The person says: ${answer}\n\nStay on the card's branch, continue the ${stage} stage and return your final answer.`,
 };

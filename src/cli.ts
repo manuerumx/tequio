@@ -3,9 +3,11 @@ import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "
 import { join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
-import { answer, approve, cancel, checkRepo, nextActionHint, reset, retry, revise, sendBack, setBudget } from "./actions.js";
+import { allowOnce, answer, approve, cancel, checkRepo, nextActionHint, reset, retry, revise, sendBack, setBudget } from "./actions.js";
 import { loadApiKey } from "./auth.js";
 import { Board } from "./board.js";
+import { openBrowserProfile } from "./browser.js";
+import { usesRepo } from "./code.js";
 import { effectiveBudget, readCard, stageConfigFor, updateCard } from "./card.js";
 import { setVaultInConfig, type Config } from "./config.js";
 import { Dispatcher, type DispatcherEvents } from "./dispatcher.js";
@@ -22,10 +24,11 @@ const USAGE = `Usage: tequio <command> [options]
 
 Board
   init [--vault <path>]          Create the board folder and config.yaml; set the notes vault
-  new <title>                    Create a card (status backlog; --ready to queue it; code cards need --repo)
+  new <title>                    Create a card (status backlog; --ready to queue it; code and mixed cards need --repo)
   ready <id>                     Move a card to Ready
   show <id>                      Print a card's state, run files, progress and next step
   reset <id>                     Archive a card's run folder and put it back in Ready
+  browser                        Open Tequio's browser profile in Chrome to sign in to sites browser cards use
 
 Running
   run <id>                       Run a Ready card, or continue an In-progress one, until it stops
@@ -35,7 +38,8 @@ Running
 Gates
   approve <id>                   Approve the plan, accept a failed Verify, or approve at Review (Done)
   revise <id> <changes>          Redo the plan with your changes
-  answer <id> <text>             Answer the agent's question
+  answer <id> <text>             Answer the agent's question (or continue without a stopped action)
+  allow <id>                     Let a stopped browser action (submit, send, buy...) go ahead once
   send-back <id> <changes>       Send a Review (or failed-Verify) card back to Implement
   budget <id> [--turns N] [--usd N]   Change a card's budget; resumes a budget stop
   retry <id>                     Rerun the stage a failed card stopped at
@@ -43,8 +47,8 @@ Gates
 
 Options
   --board <path>                 Board folder (default: $TEQUIO_BOARD or ./.board)
-  --type <type>                  new: research | code (default research); browse and mixed come later
-  --repo <path>                  new: the repo a code card works in (must be on repos.allow)
+  --type <type>                  new: research | code | browse | mixed (default research); mixed = code + browser
+  --repo <path>                  new: the repo a code or mixed card works in (must be on repos.allow)
   --ready                        new: create the card in Ready
   --executor <name>              run, dispatch, serve: use this executor for every stage (fake = free dry run)
   -h, --help                     Show this help
@@ -85,12 +89,15 @@ function checkKey(config: Config, forced: ExecutorName | undefined, cards: { sta
   if (needsClaude) loadApiKey();
 }
 
-function runnerDeps(board: Board, config: Config, forced: ExecutorName | undefined, prefix = ""): RunnerDeps {
+/** `perCard`: prefix every line with its card id, for the dispatcher, where cards run side by side. */
+function runnerDeps(board: Board, config: Config, forced: ExecutorName | undefined, perCard = false): RunnerDeps {
+  const tag = (cardId: string) => (perCard ? `  ${cardId} ` : "");
   return {
     board,
     config,
     getExecutor: makeExecutors(board, forced),
     onStage: (info) => {
+      const prefix = tag(info.cardId);
       if (info.phase === "start") {
         const attempt = info.attempt > 1 ? ` (attempt ${info.attempt})` : "";
         out(`${prefix}  ▸ ${info.stage}${attempt}${info.resumed ? " · resuming session" : ""} · ${info.model}`);
@@ -98,7 +105,8 @@ function runnerDeps(board: Board, config: Config, forced: ExecutorName | undefin
         out(`${prefix}    ${info.outcome} · ${turns(info.turns)} · $${info.costUsd.toFixed(2)}`);
       }
     },
-    onEvent: (_stage, event) => {
+    onEvent: (_stage, event, cardId) => {
+      const prefix = tag(cardId);
       const line = describeForCli(event);
       if (line) out(prefix ? line.replace(/^/gm, prefix) : line);
     },
@@ -111,7 +119,8 @@ function printSummary(board: Board, summary: RunSummary, prefix = ""): void {
   if (summary.question) out(`${prefix}Needs you: ${summary.question}`);
   if (summary.error) out(`${prefix}Error: ${summary.error}`);
   const { fm } = readCard(board.findCardPath(summary.cardId));
-  if (summary.status === "in_progress") out(`${prefix}Paused. Continue with: tequio run ${summary.cardId}`);
+  if (summary.waitingForBrowser) out(`${prefix}Waiting for the browser (${summary.waitingForBrowser} has it); it continues when the browser is free.`);
+  else if (summary.status === "in_progress") out(`${prefix}Paused. Continue with: tequio run ${summary.cardId}`);
   else {
     const hint = nextActionHint(fm);
     if (hint) out(`${prefix}Next: ${hint}`);
@@ -171,7 +180,7 @@ function untilStopped(stop: () => Promise<void>): Promise<void> {
 async function cmdDispatch(board: Board, forced?: ExecutorName): Promise<number> {
   const config = board.loadConfig();
   checkKey(config, forced, board.cardFiles().map((c) => ({ stages: readCard(c.path).fm })));
-  const dispatcher = new Dispatcher(runnerDeps(board, config, forced, "  "), dispatchEvents(board));
+  const dispatcher = new Dispatcher(runnerDeps(board, config, forced, true), dispatchEvents(board));
   out(`Dispatching ${board.root} (concurrency ${config.concurrency}). Ctrl-C to stop; running stages pause and resume next time.`);
   await dispatcher.start();
   await untilStopped(() => dispatcher.stop());
@@ -181,7 +190,7 @@ async function cmdDispatch(board: Board, forced?: ExecutorName): Promise<number>
 async function cmdServe(board: Board, port: number, forced?: ExecutorName): Promise<number> {
   const config = board.loadConfig();
   checkKey(config, forced, board.cardFiles().map((c) => ({ stages: readCard(c.path).fm })));
-  const served = await startServer({ deps: runnerDeps(board, config, forced, "  "), port, events: dispatchEvents(board) });
+  const served = await startServer({ deps: runnerDeps(board, config, forced, true), port, events: dispatchEvents(board) });
   out(`Tequio board for ${board.root}${forced ? ` (${forced} executor)` : ""}`);
   out(`Open: ${served.url}`);
   out("The dispatcher runs here too. Ctrl-C to stop; running stages pause and resume next time.");
@@ -308,11 +317,11 @@ async function main(argv: string[]): Promise<number> {
       if (!CARD_TYPES.includes(type)) throw new TequioError(`--type must be one of ${CARD_TYPES.join(", ")}`);
       const title = rest.join(" ").trim();
       if (!title) throw new TequioError("new needs a title. See tequio --help.");
-      if (type === "code") {
-        if (!values.repo) throw new TequioError("A code card needs --repo <path> (a repo listed under repos.allow).");
+      if (usesRepo(type)) {
+        if (!values.repo) throw new TequioError(`A ${type} card needs --repo <path> (a repo listed under repos.allow).`);
         checkRepo(ctx(), values.repo);
       } else if (values.repo) {
-        throw new TequioError("Only code cards have a repo; add --type code.");
+        throw new TequioError("Only code and mixed cards have a repo; add --type code or --type mixed.");
       }
       const card = board.createCard(title, type, values.ready ? "ready" : "backlog", undefined, values.repo ?? null);
       out(`Created ${card.id}: ${shown(card.path)}`);
@@ -353,6 +362,13 @@ async function main(argv: string[]): Promise<number> {
     case "answer":
       out(answer(ctx(), id(), text("answer")));
       queuedHint(board, id());
+      return 0;
+    case "allow":
+      out(allowOnce(ctx(), id()));
+      queuedHint(board, id());
+      return 0;
+    case "browser":
+      out(openBrowserProfile(board, board.loadConfig()));
       return 0;
     case "send-back":
       out(sendBack(ctx(), id(), text("changes")));

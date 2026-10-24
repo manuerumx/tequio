@@ -2,7 +2,8 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSyn
 import { join } from "node:path";
 import type { Board } from "./board.js";
 import { effectiveBudget, readCard, stageConfigFor, updateCard, type Card, type CardFrontmatter } from "./card.js";
-import { boardBaseDir, branchFor, findAllowedRepo, runSetup, sandboxPaths, type RepoEntry } from "./code.js";
+import { takeBrowser } from "./browser.js";
+import { boardBaseDir, branchFor, findAllowedRepo, runSetup, sandboxPaths, usesRepo, type RepoEntry } from "./code.js";
 import type { Config } from "./config.js";
 import type { Executor, StageResult } from "./executors/types.js";
 import { acquireLock } from "./fsutil.js";
@@ -17,6 +18,7 @@ import { TequioError, type ExecutorName, type Stage, type Status, type WaitingRe
 
 export interface StageStart {
   phase: "start";
+  cardId: string;
   stage: Stage;
   attempt: number;
   model: string;
@@ -25,6 +27,7 @@ export interface StageStart {
 
 export interface StageReport {
   phase: "end";
+  cardId: string;
   stage: Stage;
   attempt: number;
   outcome: StageResult["outcome"] | "invalid_output" | "needs_input" | "verify_failed";
@@ -37,7 +40,7 @@ export interface RunnerDeps {
   config: Config;
   getExecutor: (name: ExecutorName) => Executor;
   /** Called with every raw executor event, after it is logged. */
-  onEvent?: (stage: Stage, event: unknown) => void;
+  onEvent?: (stage: Stage, event: unknown, cardId: string) => void;
   /** Called when a stage starts and ends, for progress lines. */
   onStage?: (info: StageStart | StageReport) => void;
   now?: () => Date;
@@ -54,6 +57,8 @@ export interface RunSummary {
   costUsd: number;
   question: string | null;
   error: string | null;
+  /** The card's next stage needs the browser and someone else has it; the card stays In progress and runs later. */
+  waitingForBrowser: string | null;
 }
 
 const roundUsd = (n: number) => Math.round(n * 1e6) / 1e6;
@@ -95,9 +100,6 @@ export async function runCard(deps: RunnerDeps, id: string, opts: { signal?: Abo
   const initial = readCard(cardPath);
   const cardId = initial.fm.id;
 
-  if (initial.fm.type !== "research" && initial.fm.type !== "code") {
-    throw new TequioError(`Card ${cardId} is a ${initial.fm.type} card; browser cards arrive in Milestone 5.`);
-  }
   if (initial.fm.status !== "ready" && initial.fm.status !== "in_progress") {
     throw new TequioError(`Card ${cardId} is ${initial.fm.status}; only ready or in-progress cards can run.`);
   }
@@ -106,6 +108,7 @@ export async function runCard(deps: RunnerDeps, id: string, opts: { signal?: Abo
   mkdirSync(join(runDir, "logs"), { recursive: true });
   const release = acquireLock(join(runDir, ".lock"), `Card ${cardId}`);
   const reports: StageReport[] = [];
+  let waitingForBrowser: string | null = null;
   let state: RunState = freshState();
   const save = () => saveState(runDir, state);
   const progress = (e: Omit<ProgressEntry, "time">) => appendProgress(runDir, { time: now(), ...e });
@@ -121,6 +124,7 @@ export async function runCard(deps: RunnerDeps, id: string, opts: { signal?: Abo
       costUsd: fm.cost_usd,
       question: fm.question,
       error: fm.error,
+      waitingForBrowser,
     };
   };
 
@@ -242,9 +246,21 @@ export async function runCard(deps: RunnerDeps, id: string, opts: { signal?: Abo
       return;
     }
 
-    const code = card.fm.type === "code" ? await prepareCode(step, card.fm) : null;
-    if (card.fm.type === "code" && !code) return;
+    const code = usesRepo(card.fm.type) ? await prepareCode(step, card.fm) : null;
+    if (usesRepo(card.fm.type) && !code) return;
     if (existsSync(cancelFile)) return cancelled(step); // setup can take a while
+
+    const capabilities = def.capabilities(card.fm.type);
+    const needsBrowser = capabilities.includes("browser") || capabilities.includes("browser_read");
+    let releaseBrowser = () => {};
+    if (needsBrowser) {
+      const taken = takeBrowser(board, cardId);
+      if ("busy" in taken) {
+        waitingForBrowser = taken.busy; // the step stays queued; the dispatcher retries when the browser is free
+        return;
+      }
+      releaseBrowser = taken.release;
+    }
 
     const stageConfig = stageConfigFor(config, card.fm, stage);
     const executor = deps.getExecutor(stageConfig.executor);
@@ -257,7 +273,6 @@ export async function runCard(deps: RunnerDeps, id: string, opts: { signal?: Abo
       .map((s) => ({ stage: s, file: join(runDir, STAGE_DEFINITIONS[s].outputFile) }))
       .filter((p) => existsSync(p.file))
       .map((p) => ({ stage: p.stage, content: readFileSync(p.file, "utf8") }));
-    const capabilities = def.capabilities(card.fm.type);
     const writableDirs = code
       ? capabilities.includes("write_files") ? [code.ws.worktree] : []
       : def.scratchDir ? [join(runDir, def.scratchDir)] : [];
@@ -275,7 +290,7 @@ export async function runCard(deps: RunnerDeps, id: string, opts: { signal?: Abo
       resume: resume ? { sessionId: resume.sessionId } : undefined,
       limits: { maxTurns: remaining.turns, maxUsd: remaining.usd },
     });
-    deps.onStage?.({ phase: "start", stage, attempt, model: stageConfig.model, resumed: !!resume });
+    deps.onStage?.({ phase: "start", cardId, stage, attempt, model: stageConfig.model, resumed: !!resume });
 
     // One controller per stage: a pause (the run's signal) or a cancel request aborts it.
     const stageController = new AbortController();
@@ -296,6 +311,17 @@ export async function runCard(deps: RunnerDeps, id: string, opts: { signal?: Abo
         readableDirs: code ? [runDir] : [],
         writableDirs,
         ...(code && capabilities.includes("bash") ? { sandbox: sandboxPaths(board, code.ws.gitCommonDir) } : {}),
+        ...(needsBrowser
+          ? {
+              browser: {
+                profileDir: board.browserProfileDir,
+                outputDir: join(runDir, "browser"),
+                headless: config.browser.headless,
+                channel: config.browser.channel,
+                ...(step.allowOnce ? { allowOnce: true } : {}),
+              },
+            }
+          : {}),
         capabilities,
         model: stageConfig.model,
         systemPrompt: systemPromptFor(stage, card.fm.type),
@@ -324,7 +350,7 @@ export async function runCard(deps: RunnerDeps, id: string, opts: { signal?: Abo
         signal: stageController.signal,
         onEvent: (event) => {
           log.write({ attempt, msg: event });
-          deps.onEvent?.(stage, event);
+          deps.onEvent?.(stage, event, cardId);
         },
         onSession: (sessionId) => {
           if (state.current) state = { ...state, current: { ...state.current, sessionId } };
@@ -336,6 +362,14 @@ export async function runCard(deps: RunnerDeps, id: string, opts: { signal?: Abo
     } finally {
       clearInterval(poll);
       signal.removeEventListener("abort", onPause);
+      releaseBrowser();
+    }
+    if (result.stoppedProcesses) {
+      const n = result.stoppedProcesses;
+      progress({ stage, attempt, outcome: "cleanup", summary: `Stopped ${n} ${n === 1 ? "process" : "processes"} the stage left running (a dev server or the like).` });
+    }
+    if (result.allowedOnce) {
+      progress({ stage, attempt, outcome: "allowed once", summary: `Went ahead with ${result.allowedOnce.command}, as you allowed.` });
     }
     if (code && verifyHead && currentBranch(code.ws.worktree) === code.ws.branch) {
       try {
@@ -371,7 +405,7 @@ export async function runCard(deps: RunnerDeps, id: string, opts: { signal?: Abo
     }
 
     const report = (outcome: StageReport["outcome"]) => {
-      const r: StageReport = { phase: "end", stage, attempt, outcome, turns: result.turns, costUsd: result.costUsd };
+      const r: StageReport = { phase: "end", cardId, stage, attempt, outcome, turns: result.turns, costUsd: result.costUsd };
       reports.push(r);
       deps.onStage?.(r);
     };
@@ -415,8 +449,19 @@ export async function runCard(deps: RunnerDeps, id: string, opts: { signal?: Abo
     }
     if (result.outcome === "blocked") {
       const b = result.blocked ?? { command: "(not recorded)", reason: result.errors.join("; ") };
-      const question = `Stopped before an outward action: \`${b.command}\` (${b.reason}). Tequio never runs these. Answer to let the agent continue without it, or cancel the card.`;
-      state.pending = { kind: "answer", stage, attempt, sessionId, question, reason: "blocked", stopped: `${b.command} (${b.reason})` };
+      const question = b.allowable
+        ? `Stopped before an outward action in the browser: ${b.command} (${b.reason}). Allow it once, answer to let the agent continue without it, or cancel the card.`
+        : `Stopped before an outward action: \`${b.command}\` (${b.reason}). Tequio never runs these. Answer to let the agent continue without it, or cancel the card.`;
+      state.pending = {
+        kind: "answer",
+        stage,
+        attempt,
+        sessionId,
+        question,
+        reason: "blocked",
+        stopped: `${b.command} (${b.reason})`,
+        allowable: b.allowable ?? false,
+      };
       save();
       stageProgress("blocked", question);
       wait("answer", question);
@@ -560,7 +605,7 @@ export async function runCard(deps: RunnerDeps, id: string, opts: { signal?: Abo
       throw new TequioError(`Card ${cardId} is ${card.fm.status}; only ready or in-progress cards can run.`);
     }
 
-    while (state.next && !signal.aborted) await runStep(state.next);
+    while (state.next && !signal.aborted && !waitingForBrowser) await runStep(state.next);
     return finish();
   } catch (err) {
     // Leave the card in a state a person can see, then surface the error.

@@ -37,6 +37,10 @@ export interface CardView {
   branch: string | null;
   /** When waiting for an answer: whether the agent asked, Tequio stopped an outward action, or the worktree left its branch. */
   answerKind: "question" | "blocked" | "branch" | null;
+  /** A stopped browser action the person may allow once. */
+  canAllowOnce: boolean;
+  /** The card's next stage needs the browser, which someone else has: who. */
+  waitingForBrowser: string | null;
   updatedAt: string;
 }
 
@@ -79,7 +83,7 @@ export type BoardEvent =
   | { type: "card"; id: string; card: CardView | null }
   | { type: "run"; id: string; file: string };
 
-export type ActionName = "approve" | "revise" | "answer" | "send-back" | "retry" | "cancel" | "reset";
+export type ActionName = "approve" | "revise" | "answer" | "allow" | "send-back" | "retry" | "cancel" | "reset";
 
 export interface ActionResponse {
   message: string;

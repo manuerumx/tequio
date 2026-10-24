@@ -50,9 +50,10 @@ export const STAGE_DEFINITIONS: Record<Stage, StageDefinition> = {
     capabilities: (type) => {
       // Code changes come from the worktree and the plan; the shell has no network either.
       if (type === "code") return ["read_files", "write_files", "bash"];
-      const caps: Capability[] = ["read_files", "write_files", "web_search", "web_fetch"];
-      if (type === "browse" || type === "mixed") caps.push("browser");
-      return caps;
+      if (type === "mixed") return ["read_files", "write_files", "bash", "browser"];
+      // A browser task is done in the browser; its notes go to work/.
+      if (type === "browse") return ["read_files", "write_files", "browser"];
+      return ["read_files", "write_files", "web_search", "web_fetch"];
     },
   },
   verify: {
@@ -60,7 +61,12 @@ export const STAGE_DEFINITIONS: Record<Stage, StageDefinition> = {
     outputFile: OUTPUT_FILES.verify,
     inputs: ["research", "plan", "implement"],
     schema: VerifyEnvelopeSchema,
-    capabilities: (type) => (type === "code" ? ["read_files", "bash"] : ["read_files"]),
+    capabilities: (type) => {
+      if (type === "code") return ["read_files", "bash"];
+      if (type === "mixed") return ["read_files", "bash", "browser_read"];
+      if (type === "browse") return ["read_files", "browser_read"];
+      return ["read_files"];
+    },
   },
 };
 

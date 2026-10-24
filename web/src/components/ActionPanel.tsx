@@ -53,6 +53,15 @@ export function ActionPanel({ card, notify }: { card: CardView; notify: Notify }
         />
         {card.answerKind === "blocked" && (
           <div className="panel__row">
+            {card.canAllowOnce && (
+              <ConfirmButton
+                label="Allow once"
+                confirm="Let the agent do exactly this action, once? Any other such action stops again."
+                busy={busy}
+                variant="plain"
+                onConfirm={() => void act("allow")}
+              />
+            )}
             <ConfirmButton label="Cancel run" confirm="Cancel this run? It moves to Failed; Retry continues it." busy={busy} variant="danger" onConfirm={() => void act("cancel")} />
           </div>
         )}
@@ -107,7 +116,13 @@ export function ActionPanel({ card, notify }: { card: CardView; notify: Notify }
   if (card.status === "in_progress") {
     return (
       <div className="panel" data-testid="panel-running">
-        <Notice tone="info">{card.running ? `Running ${card.stage ?? "the first stage"} now.` : "Queued; the dispatcher picks it up next."}</Notice>
+        <Notice tone="info">
+          {card.running
+            ? `Running ${card.stage ?? "the first stage"} now.`
+            : card.waitingForBrowser
+              ? `Waiting for the browser: ${card.waitingForBrowser} has it. It continues when the browser is free.`
+              : "Queued; the dispatcher picks it up next."}
+        </Notice>
         <div className="panel__row">
           <ConfirmButton label="Cancel run" confirm="Cancel this run? It moves to Failed; Retry continues it." busy={busy} variant="danger" onConfirm={() => void act("cancel")} />
         </div>

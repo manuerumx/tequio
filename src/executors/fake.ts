@@ -99,6 +99,7 @@ export class FakeExecutor implements Executor {
       sessionCostUsd: step.sessionCostUsd ?? (req.resume?.priorCostUsd ?? 0) + costUsd,
       partialText: step.partialText,
       ...(step.blocked ? { blocked: step.blocked } : {}),
+      ...(step.allowedOnce ? { allowedOnce: step.allowedOnce } : {}),
       errors: step.errors ?? (outcome === "cancelled" ? ["Cancelled."] : []),
     };
   }

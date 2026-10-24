@@ -19,6 +19,8 @@ const StepSchema = z.object({
   attempt: z.number().int().positive(),
   resume: z.object({ sessionId: z.string(), message: z.string() }).optional(),
   notes: z.array(NoteSchema).default([]),
+  /** The person allowed one stopped browser action for this run of the stage. */
+  allowOnce: z.boolean().optional(),
 });
 export type Step = z.infer<typeof StepSchema>;
 
@@ -35,6 +37,8 @@ const PendingSchema = z.discriminatedUnion("kind", [
     reason: z.enum(["question", "blocked", "branch"]).default("question"),
     /** For "blocked": the command that was stopped and why, for the resumed session. */
     stopped: z.string().optional(),
+    /** For "blocked": a browser action the person may allow once (shell actions never are). */
+    allowable: z.boolean().optional(),
   }),
   // `then` is the step to run once the budget allows it.
   z.object({ kind: z.literal("budget"), budgetAtStop: BudgetSchema, then: StepSchema }),

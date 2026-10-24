@@ -25,6 +25,11 @@ export class Board {
     return join(this.root, ".claude");
   }
 
+  /** Tequio's own browser profile: sites you sign in to for browser cards. Never your daily profile. */
+  get browserProfileDir(): string {
+    return join(this.root, "browser-profile");
+  }
+
   /** Code cards' git worktrees, one folder per card. */
   get worktreesDir(): string {
     return join(this.root, "worktrees");
@@ -53,8 +58,8 @@ export class Board {
     }
     const files: [string, string][] = [
       [this.configPath, CONFIG_TEMPLATE],
-      // Agent session transcripts live in .claude/ and code cards' checkouts in worktrees/; keep both out of git.
-      [join(this.root, ".gitignore"), ".claude/\nworktrees/\n"],
+      // Agent session transcripts, code cards' checkouts and the browser profile (with its logins) stay out of git.
+      [join(this.root, ".gitignore"), ".claude/\nworktrees/\nbrowser-profile/\nbrowser.lock\n"],
     ];
     for (const [path, content] of files) {
       if (!existsSync(path)) {
