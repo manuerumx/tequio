@@ -25,6 +25,7 @@ import {
 import type { Board } from "../board.js";
 import { listCompares, planCompare, readCompareFile, runCompare } from "../compare.js";
 import { openPr, planPr } from "../pr.js";
+import { readSettings, updateSettings } from "../settings.js";
 import type { Executor } from "../executors/types.js";
 import type { ExecutorName } from "../types.js";
 import { allowedRepos, boardBaseDir, usesRepo } from "../code.js";
@@ -53,6 +54,8 @@ export interface AppOptions {
   getExecutor?: (name: ExecutorName) => Executor;
   /** The gh binary for pull requests (tests pass a stub). */
   gh?: string;
+  /** What's wrong with config.yaml, when a hand edit broke it (the last good settings stay in use). */
+  configError?: () => string | null;
 }
 
 const CreateSchema = z.object({
@@ -99,7 +102,7 @@ export function createApp(opts: AppOptions): Hono {
 
   app.onError((err, c) => {
     if (err instanceof TequioError) {
-      const status = /^No card /.test(err.message) ? 404 : /already running/.test(err.message) ? 409 : 400;
+      const status = /^No card /.test(err.message) ? 404 : /already running|changed on disk/.test(err.message) ? 409 : 400;
       return c.json({ error: err.message }, status);
     }
     console.error(err);
@@ -121,6 +124,7 @@ export function createApp(opts: AppOptions): Hono {
       defaultGatePlan: config.gates.plan,
       repos,
       opencodeModels: config.opencode.models,
+      configError: opts.configError?.() ?? null,
     };
     return c.json(res);
   });
@@ -182,6 +186,16 @@ export function createApp(opts: AppOptions): Hono {
     const message = handler();
     changed();
     return c.json({ message, card: view(id) });
+  });
+
+  app.get("/api/settings", (c) => c.json(readSettings(board)));
+
+  const SettingsSaveSchema = z.object({ version: z.string().min(1), values: z.unknown() });
+  app.put("/api/settings/:section", async (c) => {
+    const { version, values } = await json(c, SettingsSaveSchema);
+    const saved = updateSettings(board, c.req.param("section"), values, version);
+    changed();
+    return c.json({ message: "Saved to config.yaml.", settings: saved });
   });
 
   // Opening a pull request pushes the branch and calls gh, so the board shows this preview first.
@@ -279,8 +293,10 @@ export function createApp(opts: AppOptions): Hono {
         send({ type: "card", id, card: card ? cardView(board, opts.config(), card) : null });
       };
       const onRun = (id: string, file: string) => send({ type: "run", id, file });
+      const onConfig = () => send({ type: "config" });
       watcher.on("card", onCard);
       watcher.on("run", onRun);
+      watcher.on("config", onConfig);
       await stream.writeSSE({ event: "ready", data: "{}" });
       while (!stream.aborted) {
         await stream.sleep(heartbeat);
@@ -288,6 +304,7 @@ export function createApp(opts: AppOptions): Hono {
       }
       watcher.off("card", onCard);
       watcher.off("run", onRun);
+      watcher.off("config", onConfig);
     }),
   );
 

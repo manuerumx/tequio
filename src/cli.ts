@@ -17,6 +17,7 @@ import { readProgress } from "./progress.js";
 import { expandHome } from "./publish.js";
 import { runCard, type RunnerDeps, type RunSummary } from "./runner.js";
 import { leftForPerson, loadState } from "./state.js";
+import { LiveConfig } from "./settings.js";
 import { openPr, planPr, prAvailability } from "./pr.js";
 import { startServer } from "./server/serve.js";
 import { describeEvent } from "./shared/describe.js";
@@ -96,12 +97,12 @@ function checkKey(config: Config, forced: ExecutorName | undefined, cards: { sta
 }
 
 /** `perCard`: prefix every line with its card id, for the dispatcher, where cards run side by side. */
-function runnerDeps(board: Board, config: Config, forced: ExecutorName | undefined, perCard = false): RunnerDeps {
+function runnerDeps(board: Board, config: Config, forced: ExecutorName | undefined, perCard = false, liveConfig?: () => Config): RunnerDeps {
   const tag = (cardId: string) => (perCard ? `  ${cardId} ` : "");
   return {
     board,
     config,
-    getExecutor: makeExecutors(board, forced, config),
+    getExecutor: makeExecutors(board, forced, liveConfig ?? config),
     onStage: (info) => {
       const prefix = tag(info.cardId);
       if (info.phase === "start") {
@@ -196,7 +197,9 @@ function untilStopped(stop: () => Promise<void>): Promise<void> {
 async function cmdDispatch(board: Board, forced?: ExecutorName): Promise<number> {
   const config = board.loadConfig();
   checkKey(config, forced, board.cardFiles().map((c) => ({ stages: readCard(c.path).fm })));
-  const dispatcher = new Dispatcher(runnerDeps(board, config, forced, true), dispatchEvents(board));
+  const events = dispatchEvents(board);
+  const live = new LiveConfig(board.configPath, config, (message) => events.onError?.(null, new Error(message)));
+  const dispatcher = new Dispatcher(runnerDeps(board, config, forced, true, () => live.get()), events, { config: () => live.get() });
   out(`Dispatching ${board.root} (concurrency ${config.concurrency}). Ctrl-C to stop; running stages pause and resume next time.`);
   await dispatcher.start();
   await untilStopped(() => dispatcher.stop());
@@ -206,7 +209,9 @@ async function cmdDispatch(board: Board, forced?: ExecutorName): Promise<number>
 async function cmdServe(board: Board, port: number, forced?: ExecutorName): Promise<number> {
   const config = board.loadConfig();
   checkKey(config, forced, board.cardFiles().map((c) => ({ stages: readCard(c.path).fm })));
-  const served = await startServer({ deps: runnerDeps(board, config, forced, true), port, events: dispatchEvents(board) });
+  const events = dispatchEvents(board);
+  const live = new LiveConfig(board.configPath, config, (message) => events.onError?.(null, new Error(message)));
+  const served = await startServer({ deps: runnerDeps(board, config, forced, true, () => live.get()), port, events, live });
   out(`Tequio board for ${board.root}${forced ? ` (${forced} executor)` : ""}`);
   out(`Open: ${served.url}`);
   out("The dispatcher runs here too. Ctrl-C to stop; running stages pause and resume next time.");

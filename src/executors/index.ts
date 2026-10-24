@@ -12,7 +12,8 @@ import type { Executor } from "./types.js";
  * Executors by name, created on first use. `forced` runs every stage on one
  * executor (the CLI's --executor fake for free dry runs).
  */
-export function makeExecutors(board: Board, forced?: ExecutorName, config?: Config): (name: ExecutorName) => Executor {
+export function makeExecutors(board: Board, forced?: ExecutorName, config?: Config | (() => Config)): (name: ExecutorName) => Executor {
+  const current = () => (typeof config === "function" ? config() : (config ?? board.loadConfig()));
   const cache = new Map<ExecutorName, Executor>();
   return (requested) => {
     const name = forced ?? requested;
@@ -21,7 +22,7 @@ export function makeExecutors(board: Board, forced?: ExecutorName, config?: Conf
       if (name === "claude") executor = new ClaudeExecutor({ apiKey: loadApiKey(), agentConfigDir: board.agentConfigDir });
       else if (name === "fake") executor = new FakeExecutor({}, { delayMs: Number(process.env.TEQUIO_FAKE_DELAY_MS) || 0 });
       else if (name === "opencode") {
-        executor = new OpencodeExecutor({ root: join(board.root, "opencode"), allowedModels: (config ?? board.loadConfig()).opencode.models });
+        executor = new OpencodeExecutor({ root: join(board.root, "opencode"), allowedModels: () => current().opencode.models });
       } else throw new TequioError(`Unknown executor ${name}.`);
       cache.set(name, executor);
     }

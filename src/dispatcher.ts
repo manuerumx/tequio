@@ -3,6 +3,7 @@ import { watch, type FSWatcher } from "chokidar";
 import { resumeIfBudgetRaised } from "./actions.js";
 import { browserHolder, nextStageNeedsBrowser } from "./browser.js";
 import { readCard } from "./card.js";
+import type { Config } from "./config.js";
 import { acquireLock, lockHeld } from "./fsutil.js";
 import { runCard, type RunnerDeps, type RunSummary } from "./runner.js";
 
@@ -55,7 +56,13 @@ export class Dispatcher {
   constructor(
     private readonly deps: RunnerDeps,
     private readonly events: DispatcherEvents = {},
-    private readonly opts: { rescanMs?: number; debounceMs?: number; watch?: boolean } = {},
+    private readonly opts: {
+      rescanMs?: number;
+      debounceMs?: number;
+      watch?: boolean;
+      /** The current config.yaml, read before each pick, so saved settings apply to the next stage started. */
+      config?: () => Config;
+    } = {},
   ) {}
 
   /** Start or skip cards once. Safe to call at any time; returns the ids started. */
@@ -63,14 +70,15 @@ export class Dispatcher {
     if (this.stopping) return [];
     const started: string[] = [];
     const reported = new Set<string>();
-    const work = findWork(this.deps, (path, err) => {
+    const deps = this.opts.config ? { ...this.deps, config: this.opts.config() } : this.deps;
+    const work = findWork(deps, (path, err) => {
       if (!reported.has(path)) this.events.onError?.(null, new Error(`${path}: ${err.message}`));
       reported.add(path);
     });
     // One card at a time holds the browser; others wait without taking a slot.
     let browserTaken = browserHolder(this.deps.board) !== null;
     for (const { id, reason, needsBrowser } of work) {
-      if (this.running.size >= this.deps.config.concurrency) break;
+      if (this.running.size >= deps.config.concurrency) break;
       if (this.running.has(id)) continue;
       if (needsBrowser) {
         if (browserTaken) continue;
@@ -78,7 +86,7 @@ export class Dispatcher {
       }
       const controller = new AbortController();
       this.events.onStart?.(id, reason);
-      const done = runCard(this.deps, id, { signal: controller.signal })
+      const done = runCard(deps, id, { signal: controller.signal })
         .then((summary) => this.events.onFinish?.(summary))
         .catch((err: Error) => this.events.onError?.(id, err))
         .finally(() => {

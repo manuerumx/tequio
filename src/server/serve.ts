@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { Dispatcher, type DispatcherEvents } from "../dispatcher.js";
 import type { RunnerDeps } from "../runner.js";
+import { LiveConfig } from "../settings.js";
 import { createApp } from "./app.js";
 import { BoardWatcher } from "./events.js";
 import { loadOrCreateToken } from "./security.js";
@@ -26,10 +27,13 @@ export async function startServer(opts: {
   port: number;
   events?: DispatcherEvents;
   webRoot?: string;
+  /** config.yaml as it changes; one is made from deps.config when not given. */
+  live?: LiveConfig;
 }): Promise<Served> {
   const { board } = opts.deps;
   const token = loadOrCreateToken(board);
-  const dispatcher = new Dispatcher(opts.deps, opts.events);
+  const live = opts.live ?? new LiveConfig(board.configPath, opts.deps.config, (message) => opts.events?.onError?.(null, new Error(message)));
+  const dispatcher = new Dispatcher(opts.deps, opts.events, { config: () => live.get() });
   const watcher = new BoardWatcher(board);
   let port = opts.port;
 
@@ -38,7 +42,8 @@ export async function startServer(opts: {
     await watcher.start();
     const app = createApp({
       board,
-      config: () => board.loadConfig(),
+      config: () => live.get(),
+      configError: () => live.error,
       token,
       port: () => port,
       watcher,

@@ -225,7 +225,8 @@ export class OpencodeExecutor implements Executor {
       /** Where the isolated OpenCode config, data and sessions live (.board/opencode). */
       root: string;
       /** opencode.models from config.yaml. */
-      allowedModels: string[];
+      /** A list, or a getter for settings that can change while the board runs. */
+      allowedModels: string[] | (() => string[]);
       /** Injected in tests. */
       startServer?: (o: { env: Record<string, string>; cwd: string }) => Promise<OpencodeServer>;
       client?: (url: string, directory: string, authorization: string) => OpencodeClient;
@@ -268,7 +269,8 @@ export class OpencodeExecutor implements Executor {
     stageRun: string,
     result: (outcome: StageResult["outcome"], errors: string[], extra?: Partial<StageResult>) => StageResult,
   ): Promise<StageResult> {
-    if (!this.opts.allowedModels.includes(req.model)) {
+    const allowed = typeof this.opts.allowedModels === "function" ? this.opts.allowedModels() : this.opts.allowedModels;
+    if (!allowed.includes(req.model)) {
       return result("error", [`${req.model} is not on opencode.models in config.yaml.`]);
     }
     const modelID = req.model.replace(/^opencode\//, "");

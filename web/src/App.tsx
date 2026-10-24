@@ -5,6 +5,7 @@ import type { Notify } from "./components/ActionPanel";
 import { Board } from "./components/Board";
 import { Drawer } from "./components/Drawer";
 import { NewCardDialog } from "./components/NewCardDialog";
+import { SettingsPage } from "./components/SettingsPage";
 
 interface Toast {
   id: number;
@@ -18,6 +19,8 @@ function idFromHash(): string | null {
   return CARD_HASH.exec(window.location.hash)?.[1] ?? null;
 }
 
+const settingsInHash = () => window.location.hash === "#/settings";
+
 export function App() {
   const [board, setBoard] = useState<BoardResponse | null>(null);
   const [cards, setCards] = useState<Map<string, CardView>>(new Map());
@@ -26,6 +29,7 @@ export function App() {
   const [selected, setSelected] = useState<string | null>(idFromHash());
   const [refreshKey, setRefreshKey] = useState(0);
   const [creating, setCreating] = useState(false);
+  const [showSettings, setShowSettings] = useState(settingsInHash());
   const [toasts, setToasts] = useState<Toast[]>([]);
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
@@ -57,6 +61,11 @@ export function App() {
     load();
     return subscribeBoard(
       (e) => {
+        // config.yaml changed: defaults, repos, models and the error banner come from it.
+        if (e.type === "config") {
+          load();
+          return;
+        }
         if (e.type === "card") {
           setCards((prev) => {
             const next = new Map(prev);
@@ -78,12 +87,23 @@ export function App() {
   }, [load, refreshSoon]);
 
   useEffect(() => {
-    const onHash = () => setSelected(idFromHash());
+    const onHash = () => {
+      setSelected(idFromHash());
+      setShowSettings(settingsInHash());
+    };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
+  const openSettings = useCallback((on: boolean) => {
+    setShowSettings(on);
+    if (on) setSelected(null);
+    const hash = on ? "#/settings" : "";
+    if (window.location.hash !== hash) history.replaceState(null, "", hash || window.location.pathname);
+  }, []);
+
   const open = useCallback((id: string | null) => {
+    setShowSettings(false);
     setSelected(id);
     const hash = id ? `#/card/${id}` : "";
     if (window.location.hash !== hash) history.replaceState(null, "", hash || window.location.pathname);
@@ -140,14 +160,33 @@ export function App() {
           </button>
         )}
         <span className="spacer" />
+        <button
+          type="button"
+          className={`btn${showSettings ? " btn--active" : ""}`}
+          aria-pressed={showSettings}
+          onClick={() => openSettings(!showSettings)}
+          title="Board settings (config.yaml)"
+        >
+          <span aria-hidden="true">⚙</span> Settings
+        </button>
         <button type="button" className="btn btn--primary" onClick={() => setCreating(true)} disabled={!board}>
           New card
         </button>
       </header>
       {loadError && <div className="notice notice--error banner">{loadError}</div>}
+      {!loadError && board?.configError && (
+        <div className="notice notice--error banner" role="alert">
+          <strong>config.yaml has an error; the last good settings stay in use until it's fixed.</strong>
+          <pre className="banner__detail">{board.configError}</pre>
+        </div>
+      )}
       <div className="workspace">
-        <Board cards={list} selectedId={selected} onOpen={open} onMove={onMove} />
-        {selected && (
+        {showSettings ? (
+          <SettingsPage notify={notify} onClose={() => openSettings(false)} onSaved={load} />
+        ) : (
+          <Board cards={list} selectedId={selected} onOpen={open} onMove={onMove} />
+        )}
+        {selected && !showSettings && (
           <Drawer
             id={selected}
             refreshKey={refreshKey}

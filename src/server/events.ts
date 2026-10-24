@@ -13,6 +13,8 @@ export interface BoardWatcherEvents {
   run: [id: string, file: string];
   /** A stage log grew. */
   log: [id: string, stage: Stage];
+  /** config.yaml changed (a hand edit, or Settings); found by the rescan. */
+  config: [];
 }
 
 /**
@@ -24,6 +26,7 @@ export class BoardWatcher extends EventEmitter<BoardWatcherEvents> {
   private readonly timers = new Map<string, NodeJS.Timeout>();
   private rescanTimer?: NodeJS.Timeout;
   private signatures = new Map<string, string>();
+  private configSignature = "";
 
   constructor(
     private readonly board: Board,
@@ -35,6 +38,7 @@ export class BoardWatcher extends EventEmitter<BoardWatcherEvents> {
 
   async start(): Promise<void> {
     this.signatures = this.cardSignatures();
+    this.configSignature = this.configStamp();
     // File events can be missed (macOS merges or drops them, especially right
     // after a watch starts); a cheap rescan of card files heals that.
     this.rescanTimer = setInterval(() => this.rescan(), this.opts.rescanMs ?? 5000);
@@ -70,8 +74,22 @@ export class BoardWatcher extends EventEmitter<BoardWatcherEvents> {
     return out;
   }
 
-  /** Emit `card` for cards whose file or lock changed since the last look. */
+  private configStamp(): string {
+    try {
+      const st = statSync(this.board.configPath);
+      return `${st.mtimeMs}:${st.size}`;
+    } catch {
+      return "";
+    }
+  }
+
+  /** Emit `card` for cards whose file or lock changed since the last look, and `config` when config.yaml did. */
   rescan(): void {
+    const config = this.configStamp();
+    if (config !== this.configSignature) {
+      this.configSignature = config;
+      this.emit("config");
+    }
     const next = this.cardSignatures();
     for (const [id, sig] of next) if (this.signatures.get(id) !== sig) this.emit("card", id);
     for (const id of this.signatures.keys()) if (!next.has(id)) this.emit("card", id);

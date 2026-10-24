@@ -91,6 +91,8 @@ export interface BoardResponse {
   repos: RepoOption[];
   /** opencode.models from config.yaml: free models a card's Research may use. */
   opencodeModels: string[];
+  /** config.yaml has an error (a hand edit); the board and dispatcher keep the last good settings. */
+  configError: string | null;
 }
 
 /** One `tequio compare` run of a card. */
@@ -102,7 +104,8 @@ export interface CompareRun {
 
 export type BoardEvent =
   | { type: "card"; id: string; card: CardView | null }
-  | { type: "run"; id: string; file: string };
+  | { type: "run"; id: string; file: string }
+  | { type: "config" };
 
 export type ActionName = "approve" | "revise" | "answer" | "allow" | "send-back" | "retry" | "use-claude" | "cancel" | "reset";
 
@@ -129,4 +132,24 @@ export interface PrPreview {
   body: string;
   /** At Review, opening the PR also approves the card. */
   approves: boolean;
+}
+
+/** Board-wide settings, as the Settings page edits them; each section is saved on its own. */
+export interface SettingsValues {
+  general: { planGate: boolean; maxTurns: number; maxUsd: number; concurrency: number; verifyRetries: number };
+  stages: Record<Stage, { executor: string; model: string }>;
+  /** As written in config.yaml (paths may be relative or use ~). */
+  repos: { path: string; setup: string | null; test: string | null; pr: { remote: string | null; base: string | null } | null }[];
+  opencode: { models: string[] };
+  browser: { headless: boolean; channel: "chrome" | "msedge" };
+  notes: { vault: string | null };
+}
+export type SettingsSection = keyof SettingsValues;
+
+export interface SettingsResponse {
+  /** Changes whenever config.yaml does; a save with an older one is refused. */
+  version: string;
+  path: string;
+  values: SettingsValues;
+  claudeModels: string[];
 }

@@ -177,7 +177,7 @@ It writes `runs/<id>/compare/<time>/` with both outputs and `compare.md`. That f
 
 ## Running cards side by side
 
-`concurrency` in config.yaml sets how many cards run at once. Rules for sharing:
+`concurrency` in config.yaml (or Settings on the board) sets how many cards run at once. A change applies to the next card the dispatcher starts, with no restart. Rules for sharing:
 
 - **One browser at a time.** Only one card holds the browser (`.board/browser.lock`) at a time, because a Chrome profile can't be open twice. A card whose next stage needs the browser shows "Waiting for the browser" and doesn't take a slot until it gets it.
 - **Same repo is fine.** Code cards in the same repo each have their own worktree, so they can run together.
@@ -204,6 +204,12 @@ It writes `runs/<id>/compare/<time>/` with both outputs and `compare.md`. That f
   - move a card to Ready, asking first if its task isn't written
 
   Its tabs show the editable body, the rendered stage outputs (with `branch.md` and earlier attempts), PROGRESS.md, and a live tail of each stage's log. Settings hold the plan-gate toggle and the budget, plus a code card's repo while it's still in Backlog or Ready.
+- **Settings** (top bar, or `#/settings`) edit the board's config.yaml: gates and budget, the stages' executors and models, repos (with setup, test and pull requests), OpenCode models, the browser, and the notes vault.
+  - **Saving:** each section saves on its own and changes only its own values. Tequio edits the file's text in place, so your comments and their alignment stay, and checks the whole file the way the CLI does before writing. An invalid value is refused, and the file stays as it was.
+  - **Conflicts:** if config.yaml changed since you opened Settings, the save is refused, so a hand edit is never lost.
+  - **Second click:** adding a repo, turning on pull requests, adding an OpenCode model, or turning the plan gate off asks once more.
+  - **When changes apply:** at once. The dispatcher reads config.yaml before it picks work, so the next stage started uses the new settings, while running stages keep theirs. Hand edits apply the same way.
+  - **A broken hand edit:** the board shows a banner with the error, and the board and dispatcher keep the last good settings until it's fixed.
 - **Live updates** come over Server-Sent Events, so an edit to a card in your editor shows within a second. A 5-second rescan covers file events the OS drops.
 - **Cancel** stops the running stage and moves the card to Failed with "Cancelled by you". Retry continues the same session. `tequio cancel <id>` does the same from a terminal.
 

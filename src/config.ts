@@ -63,6 +63,9 @@ export const ConfigSchema = z.object({
 });
 export type Config = z.infer<typeof ConfigSchema>;
 
+/** Claude models offered on the Settings page; config.yaml may name any other. */
+export const CLAUDE_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1"];
+
 export const DEFAULT_CONFIG: Config = {
   version: 1,
   gates: { plan: true },

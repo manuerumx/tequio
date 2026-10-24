@@ -8,6 +8,8 @@ import type {
   CompareRun,
   LogLine,
   PrPreview,
+  SettingsResponse,
+  SettingsSection,
   Stage,
 } from "../../src/shared/api-types";
 
@@ -50,6 +52,9 @@ export const api = {
   compares: (id: string) => request<CompareRun[]>("GET", `/api/cards/${enc(id)}/compare`),
   compareFile: (id: string, run: string, file: string) => request<string>("GET", `/api/cards/${enc(id)}/compare/${enc(run)}/${enc(file)}`),
   compare: (id: string, model?: string) => request<{ message: string; run: string }>("POST", `/api/cards/${enc(id)}/compare`, model ? { model } : {}),
+  boardSettings: () => request<SettingsResponse>("GET", "/api/settings"),
+  saveBoardSettings: (section: SettingsSection, version: string, values: unknown) =>
+    request<{ message: string; settings: SettingsResponse }>("PUT", `/api/settings/${section}`, { version, values }),
   prPreview: (id: string) => request<PrPreview>("GET", `/api/cards/${enc(id)}/pr`),
   openPr: (id: string) => request<ActionResponse>("POST", `/api/cards/${enc(id)}/pr`),
   settings: (id: string, input: { gatePlan?: boolean | null; budget?: { maxTurns?: number; maxUsd?: number }; repo?: string; researchExecutor?: string; implementExecutor?: string }) =>
@@ -64,7 +69,7 @@ export function subscribeBoard(onEvent: (e: BoardEvent) => void, onState: (s: Co
   onState("connecting");
   source.addEventListener("ready", () => onState("live"));
   source.addEventListener("error", () => onState(source.readyState === EventSource.CLOSED ? "offline" : "connecting"));
-  for (const type of ["card", "run"] as const) {
+  for (const type of ["card", "run", "config"] as const) {
     source.addEventListener(type, (e) => onEvent(JSON.parse((e as MessageEvent).data) as BoardEvent));
   }
   return () => source.close();
