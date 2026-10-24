@@ -17,6 +17,7 @@ import { readProgress } from "./progress.js";
 import { expandHome } from "./publish.js";
 import { runCard, type RunnerDeps, type RunSummary } from "./runner.js";
 import { leftForPerson, loadState } from "./state.js";
+import { openPr, planPr, prAvailability } from "./pr.js";
 import { startServer } from "./server/serve.js";
 import { describeEvent } from "./shared/describe.js";
 import { CARD_TYPES, EXECUTOR_NAMES, STAGES, TequioError, type CardType, type ExecutorName } from "./types.js";
@@ -47,6 +48,7 @@ Gates
   retry <id>                     Rerun the stage a failed card stopped at (or one OpenCode couldn't finish)
   use-claude <id>                Run the stage OpenCode couldn't finish on Claude instead
   cancel <id>                    Stop an in-progress card, or one waiting for an answer (it moves to Failed)
+  pr <id> [--yes]                Push a code card's branch and open a draft pull request with gh (repos with pr in repos.allow)
 
 Options
   --board <path>                 Board folder (default: $TEQUIO_BOARD or ./.board)
@@ -54,6 +56,7 @@ Options
   --repo <path>                  new: the repo a code or mixed card works in (must be on repos.allow)
   --ready                        new: create the card in Ready
   --executor <name>              run, dispatch, serve: use this executor for every stage (fake = free dry run)
+  --yes                          pr: don't ask before pushing
   -h, --help                     Show this help
 `;
 
@@ -235,6 +238,32 @@ function queuedHint(board: Board, id: string): void {
   }
 }
 
+/** Show what a pull request would send, ask, then push and open it. */
+async function cmdPr(board: Board, id: string, yes: boolean): Promise<number> {
+  const ctx = { board, config: board.loadConfig() };
+  const plan = planPr(ctx, id);
+  const base = plan.base ?? "the default branch";
+  out(`Card ${plan.cardId}: push ${plan.branch} (${plan.commits} ${plan.commits === 1 ? "commit" : "commits"}) to ${plan.remote} (${plan.remoteUrl})`);
+  out(`and open a draft pull request on ${plan.github.owner}/${plan.github.name} into ${base}${plan.approves ? ", then approve the card (Done)" : ""}.`);
+  out();
+  out(`Title: ${plan.title}`);
+  out();
+  out(plan.body.trimEnd());
+  out();
+  if (!yes) {
+    if (!process.stdin.isTTY) throw new TequioError("tequio pr asks before pushing; pass --yes to run it without a terminal.");
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    const reply = (await rl.question("Push and open the draft pull request? [y/N] ")).trim().toLowerCase();
+    rl.close();
+    if (reply !== "y" && reply !== "yes") {
+      out("Nothing was pushed.");
+      return 1;
+    }
+  }
+  out(await openPr(ctx, id));
+  return 0;
+}
+
 function cmdShow(board: Board, id: string): void {
   const config = board.loadConfig();
   const path = board.findCardPath(id);
@@ -257,6 +286,9 @@ function cmdShow(board: Board, id: string): void {
   if (ws) {
     out(`  branch:  ${ws.branch} (from ${ws.base.slice(0, 12)} in ${shown(ws.repo)})`);
     out(`  worktree: ${shown(ws.worktree)}${existsSync(ws.worktree) ? "" : " (removed)"}`);
+    const state = loadState(runDir);
+    if (state?.pr) out(`  pr:      ${state.pr.url} (draft when opened)`);
+    else if (prAvailability({ board, config }, readCard(path), state).ok) out(`  pr:      none yet; tequio pr ${fm.id} pushes the branch and opens a draft`);
   }
   const files = readdirSync(runDir).filter((f) => !f.startsWith(".") && f !== "logs" && f !== "state.json");
   const logs = existsSync(join(runDir, "logs")) ? readdirSync(join(runDir, "logs")) : [];
@@ -319,6 +351,7 @@ async function main(argv: string[]): Promise<number> {
       turns: { type: "string" },
       usd: { type: "string" },
       port: { type: "string" },
+      yes: { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
   });
@@ -422,6 +455,8 @@ async function main(argv: string[]): Promise<number> {
     case "cancel":
       out(cancel(ctx(), id()));
       return 0;
+    case "pr":
+      return cmdPr(board, id(), values.yes ?? false);
     default:
       throw new TequioError(`Unknown command "${command}". See tequio --help.`);
   }

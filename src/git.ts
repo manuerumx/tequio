@@ -151,7 +151,7 @@ export function branchSummary(worktree: string, info: { branch: string; base: st
   const fence = "`".repeat(longest + 1);
   return [
     `# Branch \`${info.branch}\``,
-    `In \`${info.repo}\`, on top of \`${info.base.slice(0, 12)}\`. Local only: Tequio never pushes.`,
+    `In \`${info.repo}\`, on top of \`${info.base.slice(0, 12)}\`. Local until you open a pull request; agents never push.`,
     `## Commits\n\n${commits || "(none yet)"}`,
     `## Files\n\n${stat ? `${fence}\n${stat}\n${fence}` : "(no changes)"}`,
     `## Diff\n\n${diff ? `${fence}diff\n${diff}\n${fence}` : "(no changes)"}${capped}`,

@@ -18,6 +18,7 @@ Tequio is a local Mac app where tasks are cards on a kanban board, and a dispatc
 - Notifications of any kind; the board is the only place status shows.
 - Multi-user access, cloud hosting, or a mobile UI.
 - GitHub issue sync, pull request creation, or any `git push`.
+  - *Changed after v1, at the owner's request:* a repo can opt in (`pr` in `repos.allow`) to let Tequio itself push a code card's branch and open a draft pull request, only when the person asks at Review or Done. Agents still never push. Issue sync stays out of scope.
 - Running on Claude Managed Agents or a remote machine.
 - An agent that breaks large goals into new cards by itself.
 
@@ -106,7 +107,7 @@ The dispatcher is a long-running Node process that turns card state into agent s
 - **Verify loop:** a separate evaluator session with read-only tools checks each acceptance criterion. On failure, findings go back to Implement, up to 2 retries, then the card moves to Waiting.
 - **Budget stop:** reaching `max_turns` or `max_usd` stops the session and moves the card to Waiting with what it has so far. Raising the card's budget resumes it.
 - **Recover:** on startup, any In progress card without a live session resumes at its last unfinished stage.
-- **Code cards:** `repo` must be on the `repos.allow` list in `config.yaml`, or the card fails at pick-up. Each runs in its own git worktree; the deliverable is a local branch, never pushed.
+- **Code cards:** `repo` must be on the `repos.allow` list in `config.yaml`, or the card fails at pick-up. Each runs in its own git worktree; the deliverable is a local branch, never pushed by an agent (Tequio pushes it only to open a draft pull request you ask for, in repos that opt in).
 - **Publish research:** when a research card reaches Done, `research.md` and `result.md` are copied to the notes folder set in `config.yaml`, as Obsidian-style notes in a Tequio subfolder of the vault: one note per file, named after the card, with YAML frontmatter (card id, type, date, tags) and a \[\[wikilink\]\] from the result note to its research note.
 
 ## Web board UI

@@ -24,12 +24,13 @@ import {
 } from "../actions.js";
 import type { Board } from "../board.js";
 import { listCompares, planCompare, readCompareFile, runCompare } from "../compare.js";
+import { openPr, planPr } from "../pr.js";
 import type { Executor } from "../executors/types.js";
 import type { ExecutorName } from "../types.js";
 import { allowedRepos, boardBaseDir, usesRepo } from "../code.js";
 import { readCard, writeCardBody } from "../card.js";
 import type { Config } from "../config.js";
-import type { ActionName, BoardEvent, BoardResponse, Stage } from "../shared/api-types.js";
+import type { ActionName, BoardEvent, BoardResponse, PrPreview, Stage } from "../shared/api-types.js";
 import { describeLogRecord } from "../shared/describe.js";
 import { TequioError } from "../types.js";
 import { JsonlTail, type BoardWatcher } from "./events.js";
@@ -50,6 +51,8 @@ export interface AppOptions {
   heartbeatMs?: number;
   /** Executors for `compare` runs started from the board. */
   getExecutor?: (name: ExecutorName) => Executor;
+  /** The gh binary for pull requests (tests pass a stub). */
+  gh?: string;
 }
 
 const CreateSchema = z.object({
@@ -177,6 +180,30 @@ export function createApp(opts: AppOptions): Hono {
     const handler = handlers[action];
     if (!handler) return c.json({ error: `Unknown action ${action}.` }, 404);
     const message = handler();
+    changed();
+    return c.json({ message, card: view(id) });
+  });
+
+  // Opening a pull request pushes the branch and calls gh, so the board shows this preview first.
+  app.get("/api/cards/:id/pr", (c) => {
+    const p = planPr(ctx(), c.req.param("id"));
+    const preview: PrPreview = {
+      remote: p.remote,
+      remoteUrl: p.remoteUrl,
+      repo: `${p.github.owner}/${p.github.name}`,
+      branch: p.branch,
+      base: p.base,
+      commits: p.commits,
+      title: p.title,
+      body: p.body,
+      approves: p.approves,
+    };
+    return c.json(preview);
+  });
+
+  app.post("/api/cards/:id/pr", async (c) => {
+    const id = c.req.param("id");
+    const message = await openPr({ ...ctx(), gh: opts.gh }, id);
     changed();
     return c.json({ message, card: view(id) });
   });

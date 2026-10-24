@@ -94,9 +94,12 @@ export function approve(ctx: ActionContext, id: string): string {
       c.state.pending = null;
       saveState(c.runDir, c.state);
       updateCard(c.path, { status: "done", waiting_for: null, question: null });
-      const merge = `Merge it with \`git -C ${ws.repo} merge ${ws.branch}\`.`;
-      appendProgress(c.runDir, { time: now, stage: "run", outcome: "done", summary: `Approved at Review. Branch ${ws.branch} is ready; Tequio never pushes it. ${merge}${kept}` });
-      return `Card ${fm.id} is done. Branch ${ws.branch} is ready to merge.${kept ? " The worktree was kept." : ""}`;
+      const pr = c.state.pr;
+      const where = pr
+        ? `Branch ${ws.branch} is on ${pr.remote} with a draft pull request: ${pr.url}.`
+        : `Branch ${ws.branch} is ready; Tequio pushes it only when you open a pull request. Merge it with \`git -C ${ws.repo} merge ${ws.branch}\`.`;
+      appendProgress(c.runDir, { time: now, stage: "run", outcome: "done", summary: `Approved at Review. ${where}${kept}` });
+      return `Card ${fm.id} is done. ${pr ? "Its pull request is a draft until you mark it ready." : `Branch ${ws.branch} is ready to merge.`}${kept ? " The worktree was kept." : ""}`;
     }
     if (fm.status === "review") {
       const published = fm.type === "research"

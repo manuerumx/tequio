@@ -1,12 +1,12 @@
 import { useState } from "react";
-import type { ActionName, CardView } from "../../../src/shared/api-types";
+import type { ActionName, CardView, PrPreview } from "../../../src/shared/api-types";
 import { api } from "../api";
 import { ConfirmButton, Markdown, Notice, TextAction } from "./bits";
 import { BudgetEditor } from "./Settings";
 
 export type Notify = (message: string, tone?: "ok" | "error") => void;
 
-/** Criteria only the person can meet (Tequio never pushes, publishes or sends), with what to do. */
+/** Criteria only the person can meet (Tequio's agents never push, publish or send), with what to do. */
 function LeftForYou({ card }: { card: CardView }) {
   if (!card.leftForYou.length) return null;
   return (
@@ -19,6 +19,63 @@ function LeftForYou({ card }: { card: CardView }) {
           </li>
         ))}
       </ul>
+    </div>
+  );
+}
+
+/**
+ * Push the branch and open a draft PR. Tequio does this itself, with your git
+ * and gh, so the panel first shows exactly what will be sent and asks again.
+ */
+function PrAction({ card, notify, label }: { card: CardView; notify: Notify; label: string }) {
+  const [preview, setPreview] = useState<PrPreview | null>(null);
+  const [busy, setBusy] = useState(false);
+  const step = async (fn: () => Promise<void>) => {
+    setBusy(true);
+    try {
+      await fn();
+    } catch (err) {
+      notify((err as Error).message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (!preview) {
+    return (
+      <button type="button" className="btn" disabled={busy} onClick={() => void step(async () => setPreview(await api.prPreview(card.id)))}>
+        {busy ? "Checking…" : label}
+      </button>
+    );
+  }
+  return (
+    <div className="pr-preview" data-testid="pr-preview">
+      <Notice tone="attention">
+        Tequio will push <code>{preview.branch}</code> ({preview.commits} {preview.commits === 1 ? "commit" : "commits"}) to {preview.remote} ({preview.remoteUrl}) and open a
+        draft pull request on {preview.repo} into {preview.base ?? "the default branch"}
+        {preview.approves ? ", then approve the card" : ""}. It uses your own git and gh login.
+      </Notice>
+      <div className="pr-preview__title">
+        <strong>{preview.title}</strong>
+      </div>
+      <Markdown text={preview.body} className="pr-preview__body" cardId={card.id} />
+      <div className="panel__row">
+        <button
+          type="button"
+          className="btn btn--primary"
+          disabled={busy}
+          onClick={() =>
+            void step(async () => {
+              notify((await api.openPr(card.id)).message, "ok");
+              setPreview(null);
+            })
+          }
+        >
+          {busy ? "Pushing…" : "Push and open draft PR"}
+        </button>
+        <button type="button" className="btn" disabled={busy} onClick={() => setPreview(null)}>
+          Cancel
+        </button>
+      </div>
     </div>
   );
 }
@@ -142,6 +199,7 @@ export function ActionPanel({ card, notify }: { card: CardView; notify: Notify }
           <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void act("approve")}>
             Approve → Done
           </button>
+          {card.canOpenPr && <PrAction card={card} notify={notify} label="Approve and open draft PR…" />}
         </div>
         <TextAction label="Or send it back to Implement" placeholder="What should change?" button="Send back" busy={busy} onSubmit={(t) => act("send-back", t)} />
       </div>
@@ -197,7 +255,22 @@ export function ActionPanel({ card, notify }: { card: CardView; notify: Notify }
   }
   return (
     <div className="panel" data-testid="panel-done">
-      <Notice tone="ok">Done.</Notice>
+      <Notice tone="ok">
+        Done.
+        {card.pr && (
+          <>
+            {" "}Draft pull request:{" "}
+            <a href={card.pr.url} target="_blank" rel="noreferrer noopener">
+              {card.pr.url}
+            </a>
+          </>
+        )}
+      </Notice>
+      {card.canOpenPr && (
+        <div className="panel__row">
+          <PrAction card={card} notify={notify} label="Open draft PR…" />
+        </div>
+      )}
     </div>
   );
 }

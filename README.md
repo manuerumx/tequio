@@ -2,16 +2,28 @@
 
 A local kanban board whose cards are worked on by Claude Agent SDK sessions. See `Tequio — PRD v1.md` for the full spec.
 
-**Status: Milestone 5, browser cards and concurrency.** All four card types run Research → Plan → Implement → Verify, driven from a local web board, the CLI, or a headless dispatcher:
+**Status: all six PRD milestones are done**, each one live-checked against the real API:
+
+1. Core loop, files only
+2. Gates and recovery
+3. Web board
+4. Code cards
+5. Browser cards and concurrency
+6. OpenCode executor (experiment)
+
+All four card types run Research → Plan → Implement → Verify, driven from a local web board, the CLI, or a headless dispatcher:
 
 - research: a report, published to an Obsidian vault
-- code: a local branch, never pushed
+- code: a local branch, or a draft pull request you open at Review
 - browse: a task done in Tequio's own Chrome profile
 - mixed: code plus the browser
 
 Cards pause at the plan gate, for agent questions, at budget stops, after a failing Verify, and at Review. Several run at once, and they survive restarts and crashes. All state lives in `.board/`.
 
-**Milestone 6, the OpenCode experiment:** Research can also run on free OpenCode models, and `tequio compare` puts that next to Claude's.
+Since Milestone 6:
+
+- **OpenCode:** Research, and Implement of research and code cards, can run on free OpenCode models. `tequio compare` puts their Research next to Claude's.
+- **Left for you:** criteria that only you can meet, like "the branch is pushed", go to Review as a "Left for you" list instead of failing Verify.
 
 ## Setup
 
@@ -43,6 +55,7 @@ repos:
     - path: ~/Developer/distill
       setup: npm ci                         # run once in each new worktree, before any agent edits
       test: npm test                        # the command Verify must run
+      pr: true                              # optional: allow draft pull requests (see below)
 ```
 
 Create one on the board (New card → Code), or with `tequio new "<title>" --type code --repo <path>`. Relative paths are relative to the folder that holds `.board/`.
@@ -59,6 +72,14 @@ Create one on the board (New card → Code), or with `tequio new "<title>" --typ
 - **Commits.** After each Implement, Tequio commits the worktree to the card's branch: `<id>: <title> (implement attempt N)`, with a `Tequio-Card` trailer. It uses your git identity, or `Tequio <tequio@localhost>`. Git hooks are off and the commit is unsigned: a hook in the worktree is code the agent could have edited, and a signing prompt would stall an unattended run. `branch.md` in the run folder shows the commits, the files changed and the diff.
 - **Verify can't change the code.** After Verify, Tequio puts the worktree back to the implemented commit. Ignored files, such as build output, stay.
 - **Review.** Approve removes the worktree and keeps the branch; `PROGRESS.md` gives the merge command. Send back runs Implement again on the same branch. Reset removes the worktree and renames the branch to `…-reset-<time>`, so its commits are kept and the next run starts a fresh branch.
+- **Pull requests (opt-in).** In a repo whose entry has `pr`, you can push the card's branch and open a draft pull request.
+  - **How:** at Review, "Approve and open draft PR…" also approves the card. On a Done card, use "Open draft PR…". From the CLI, run `tequio pr <id>`; it asks first, and `--yes` skips the question.
+  - **Preview first:** you see the remote, branch, base, title and body before anything is sent.
+  - **Who runs it:** Tequio, outside the sandbox, with your own git and `gh` login. Agents never get `gh`, your token or GitHub, and `gh` and `git push` stay on their stop list.
+  - **Settings:** `pr: true` pushes to `origin` and targets the repo's default branch. `pr: { remote: upstream, base: develop }` changes either.
+  - **Push:** only the card's branch, without `--force`, with your hooks on. A different branch of the same name on the remote stops it.
+  - **If `gh` fails after the push:** the card stays at Review, and trying again skips the push.
+  - **PR body:** the card's Goal and Acceptance criteria, `result.md` and `verify.md` (with @mentions broken so nobody is pinged), and a line saying Tequio opened it. It is saved as `pr.md`, and the PR link goes to `PROGRESS.md` and the board.
 
 **Safety for code cards.** Shell commands run in the SDK's OS sandbox (Seatbelt on macOS):
 

@@ -93,6 +93,8 @@ const RunStateSchema = z.object({
     z.object({ kind: z.enum(["revise", "answer", "send_back"]), stage: z.enum(STAGES), text: z.string(), at: z.string() }),
   ),
   code: CodeWorkspaceSchema.optional(),
+  /** The draft pull request Tequio opened for the card's branch, when you asked for one. */
+  pr: z.object({ url: z.string(), remote: z.string(), branch: z.string(), base: z.string().nullable(), at: z.string() }).optional(),
 });
 export type RunState = z.infer<typeof RunStateSchema>;
 

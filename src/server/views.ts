@@ -9,6 +9,7 @@ import { lockHeld } from "../fsutil.js";
 import type { CardDetail, CardView, RunFile, Stage } from "../shared/api-types.js";
 import { STAGE_DEFINITIONS } from "../stages/definitions.js";
 import { leftForPerson, loadState } from "../state.js";
+import { prAvailability } from "../pr.js";
 import { STAGES } from "../types.js";
 
 const OUTPUT_ORDER = STAGES.map((s) => STAGE_DEFINITIONS[s].outputFile);
@@ -63,6 +64,8 @@ export function cardView(board: Board, config: Config, card: Card, state = state
     branch: state?.code?.branch ?? null,
     answerKind: fm.waiting_for === "answer" && state?.pending?.kind === "answer" ? state.pending.reason : null,
     leftForYou: leftForPerson(state),
+    pr: state?.pr ? { url: state.pr.url } : null,
+    canOpenPr: prAvailability({ board, config }, card, state).ok,
     canAllowOnce: fm.waiting_for === "answer" && state?.pending?.kind === "answer" && state.pending.reason === "blocked" && !!state.pending.allowable,
     researchExecutor: executorOf(config, card, "research"),
     implementExecutor: executorOf(config, card, "implement"),

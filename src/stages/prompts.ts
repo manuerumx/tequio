@@ -45,7 +45,7 @@ output_markdown is verify.md: the test results, a table of criteria with pass or
 const CODE_RULES = `Rules for code cards:
 - Your working directory is a git worktree of the repo, on the card's branch. Change files only inside it; editing, adding and deleting files there is part of the work. The card's run folder (earlier stage outputs) may be read but not changed.
 - Shell commands run in a sandbox with no network: package installs, git fetch and push, and web requests from the shell fail. Dependencies were installed when the worktree was set up, if the repo has a setup command. Do not try to get around the sandbox.
-- Do not commit, create or switch branches, or change git settings. Tequio commits your work and never pushes it.
+- Do not commit, create or switch branches, or change git settings. Tequio commits your work. Never push it: if the person wants a pull request, Tequio opens one for them after Review.
 - You can start a dev server or other long-running process in the background, but the sandbox won't let you stop it. Leave it running: Tequio stops everything you started when the stage ends.
 - If the worktree has CLAUDE.md or AGENTS.md at its root, read it first and follow its conventions.`;
 

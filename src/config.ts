@@ -23,6 +23,18 @@ const RepoEntrySchema = z.strictObject({
   setup: z.string().min(1).optional(),
   /** The command Verify must run (e.g. `npm test`). */
   test: z.string().min(1).optional(),
+  /** Let Tequio push a card's branch and open a draft pull request with gh, when you ask at Review. */
+  pr: z
+    .union([
+      z.literal(true),
+      z.strictObject({
+        /** The git remote to push to (default origin). */
+        remote: z.string().min(1).optional(),
+        /** The branch the PR targets (default: the repo's default branch on GitHub). */
+        base: z.string().min(1).optional(),
+      }),
+    ])
+    .optional(),
 });
 
 export const ConfigSchema = z.object({
@@ -94,7 +106,7 @@ stages:                     # executor and model per stage; cards may override
   verify:    { executor: claude, model: claude-sonnet-5-5 }
 
 repos:                      # code cards may only use repos listed here
-  allow: []                 # a path, or { path: ~/src/app, setup: npm ci, test: npm test }
+  allow: []                 # a path, or { path: ~/src/app, setup: npm ci, test: npm test, pr: true }
 
 opencode:                   # experiment: free OpenCode models for stages that only read and search
   models:                   # allowed models; a card picks one with stages: { research: { executor: opencode, model: ... } }

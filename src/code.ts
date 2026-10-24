@@ -24,6 +24,8 @@ export interface RepoEntry {
   label: string;
   setup: string | null;
   test: string | null;
+  /** Set when the repo opts in to pull requests (`pr` in repos.allow). */
+  pr: { remote: string; base: string | null } | null;
 }
 
 /** Relative paths in config.yaml and on cards are relative to the folder that holds the board. */
@@ -39,7 +41,8 @@ export function resolveRepoPath(path: string, baseDir: string): string {
 export function allowedRepos(config: Config, baseDir: string): RepoEntry[] {
   return config.repos.allow.map((entry) => {
     const e = typeof entry === "string" ? { path: entry } : entry;
-    return { path: resolveRepoPath(e.path, baseDir), label: e.path, setup: e.setup ?? null, test: e.test ?? null };
+    const pr = "pr" in e && e.pr ? { remote: (e.pr !== true && e.pr.remote) || "origin", base: (e.pr !== true && e.pr.base) || null } : null;
+    return { path: resolveRepoPath(e.path, baseDir), label: e.path, setup: e.setup ?? null, test: e.test ?? null, pr };
   });
 }
 

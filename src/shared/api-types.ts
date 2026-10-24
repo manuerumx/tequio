@@ -41,6 +41,10 @@ export interface CardView {
   canAllowOnce: boolean;
   /** At Review or Waiting (verify): criteria only the person can meet (a git push, sending an email), and what to do. */
   leftForYou: { criterion: string; action: string; todo: string }[];
+  /** Code cards: the draft pull request Tequio opened for the branch. */
+  pr: { url: string } | null;
+  /** Code cards at Review or Done in a repo with `pr` in repos.allow, with no pull request yet. */
+  canOpenPr: boolean;
   /** The card's next stage needs the browser, which someone else has: who. */
   waitingForBrowser: string | null;
   /** Who runs the card's Research: "claude" or "opencode/<model>". */
@@ -107,4 +111,20 @@ export interface ActionResponse {
 
 export interface ApiError {
   error: string;
+}
+
+/** What opening a pull request would send, shown before you confirm. */
+export interface PrPreview {
+  remote: string;
+  remoteUrl: string;
+  /** owner/name on GitHub. */
+  repo: string;
+  branch: string;
+  /** null: the repo's default branch. */
+  base: string | null;
+  commits: number;
+  title: string;
+  body: string;
+  /** At Review, opening the PR also approves the card. */
+  approves: boolean;
 }

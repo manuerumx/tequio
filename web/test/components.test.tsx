@@ -32,6 +32,8 @@ function card(over: Partial<CardView> = {}): CardView {
     answerKind: null,
     canAllowOnce: false,
     leftForYou: [],
+    pr: null,
+    canOpenPr: false,
     waitingForBrowser: null,
     researchExecutor: "claude",
     implementExecutor: "claude",
@@ -162,6 +164,40 @@ describe("ActionPanel", () => {
     unmount();
     render(<ActionPanel card={card({ status: "waiting", waitingFor: "verify", question: "Verify still fails.", leftForYou })} notify={() => {}} />);
     expect(screen.getByTestId("left-for-you")).toBeTruthy();
+  });
+
+  it("previews a pull request before pushing, and pushes only on the second click", async () => {
+    const preview = { remote: "origin", remoteUrl: "git@github.com:acme/demo.git", repo: "acme/demo", branch: "tequio/0007-x", base: null, commits: 2, title: "Add a greeting", body: "## Goal\nAdd **greet**.", approves: true };
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      const data = init?.method === "POST" ? { message: "Draft pull request for card 0007: https://github.com/acme/demo/pull/42.", card: card() } : preview;
+      return new Response(JSON.stringify(data), { status: 200, headers: { "content-type": "application/json" } });
+    });
+    vi.stubGlobal("fetch", fetch);
+    const notify = vi.fn();
+    render(<ActionPanel card={card({ type: "code", status: "review", canOpenPr: true })} notify={notify} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Approve and open draft PR…" }));
+    const shown = await screen.findByTestId("pr-preview");
+    expect(shown.textContent).toContain("push tequio/0007-x (2 commits) to origin (git@github.com:acme/demo.git)");
+    expect(shown.textContent).toContain("on acme/demo into the default branch, then approve the card");
+    expect(screen.getByText("greet").tagName).toBe("STRONG");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls[0]![0]).toBe("/api/cards/0007/pr");
+
+    fireEvent.click(screen.getByRole("button", { name: "Push and open draft PR" }));
+    await waitFor(() => expect(notify).toHaveBeenCalledWith("Draft pull request for card 0007: https://github.com/acme/demo/pull/42.", "ok"));
+    expect(fetch.mock.calls[1]![1]).toMatchObject({ method: "POST", headers: { "content-type": "application/json", "x-tequio": "1" } });
+  });
+
+  it("offers a pull request only where the repo allows it, and links it once opened", () => {
+    const { unmount } = render(<ActionPanel card={card({ type: "code", status: "review" })} notify={() => {}} />);
+    expect(screen.queryByRole("button", { name: "Approve and open draft PR…" })).toBeNull();
+    unmount();
+    const done = render(<ActionPanel card={card({ type: "code", status: "done", canOpenPr: true })} notify={() => {}} />);
+    expect(screen.getByRole("button", { name: "Open draft PR…" })).toBeTruthy();
+    done.unmount();
+    render(<ActionPanel card={card({ type: "code", status: "done", pr: { url: "https://github.com/acme/demo/pull/42" } })} notify={() => {}} />);
+    expect(screen.getByRole("link", { name: "https://github.com/acme/demo/pull/42" }).getAttribute("rel")).toContain("noopener");
   });
 
   it("shows no list when nothing is left for you", () => {

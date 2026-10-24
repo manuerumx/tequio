@@ -8,7 +8,7 @@ type NewType = "research" | "code" | "browse" | "mixed";
 
 const TYPES: { value: NewType; label: string; hint: string }[] = [
   { value: "research", label: "Research", hint: "A report from the web, published to your notes vault." },
-  { value: "code", label: "Code", hint: "A change on its own branch in a worktree of the repo. Tequio commits locally and never pushes." },
+  { value: "code", label: "Code", hint: "A change on its own branch in a worktree of the repo. Tequio commits locally; it pushes only if you open a pull request at Review." },
   { value: "browse", label: "Browse", hint: "A task done in Tequio's browser profile. Submits, sends and purchases stop for your OK." },
   { value: "mixed", label: "Mixed", hint: "A code change that can also use the browser, e.g. to check a local dev server." },
 ];

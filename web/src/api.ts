@@ -7,6 +7,7 @@ import type {
   CardView,
   CompareRun,
   LogLine,
+  PrPreview,
   Stage,
 } from "../../src/shared/api-types";
 
@@ -49,6 +50,8 @@ export const api = {
   compares: (id: string) => request<CompareRun[]>("GET", `/api/cards/${enc(id)}/compare`),
   compareFile: (id: string, run: string, file: string) => request<string>("GET", `/api/cards/${enc(id)}/compare/${enc(run)}/${enc(file)}`),
   compare: (id: string, model?: string) => request<{ message: string; run: string }>("POST", `/api/cards/${enc(id)}/compare`, model ? { model } : {}),
+  prPreview: (id: string) => request<PrPreview>("GET", `/api/cards/${enc(id)}/pr`),
+  openPr: (id: string) => request<ActionResponse>("POST", `/api/cards/${enc(id)}/pr`),
   settings: (id: string, input: { gatePlan?: boolean | null; budget?: { maxTurns?: number; maxUsd?: number }; repo?: string; researchExecutor?: string; implementExecutor?: string }) =>
     request<ActionResponse>("PATCH", `/api/cards/${enc(id)}/settings`, input),
 };
