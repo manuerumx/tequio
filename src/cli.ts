@@ -16,7 +16,7 @@ import { makeExecutors } from "./executors/index.js";
 import { readProgress } from "./progress.js";
 import { expandHome } from "./publish.js";
 import { runCard, type RunnerDeps, type RunSummary } from "./runner.js";
-import { loadState } from "./state.js";
+import { leftForPerson, loadState } from "./state.js";
 import { startServer } from "./server/serve.js";
 import { describeEvent } from "./shared/describe.js";
 import { CARD_TYPES, EXECUTOR_NAMES, STAGES, TequioError, type CardType, type ExecutorName } from "./types.js";
@@ -116,12 +116,22 @@ function runnerDeps(board: Board, config: Config, forced: ExecutorName | undefin
   };
 }
 
+/** Criteria Verify left for the person (a push, an email), for a card at Review or Waiting (verify). */
+function printLeftForYou(runDir: string, prefix = ""): void {
+  if (!existsSync(runDir)) return;
+  const left = leftForPerson(loadState(runDir));
+  if (!left.length) return;
+  out(`${prefix}Left for you (Tequio never does these):`);
+  for (const l of left) out(`${prefix}  - ${l.criterion}: ${l.todo}`);
+}
+
 function printSummary(board: Board, summary: RunSummary, prefix = ""): void {
   const status = summary.waitingFor ? `${summary.status} (${summary.waitingFor.replace("_", " ")})` : summary.status;
   out(`${prefix}Card ${summary.cardId}: ${status} · ${turns(summary.turns)} · $${summary.costUsd.toFixed(2)} (estimate)`);
   if (summary.question) out(`${prefix}Needs you: ${summary.question}`);
   if (summary.error) out(`${prefix}Error: ${summary.error}`);
   const { fm } = readCard(board.findCardPath(summary.cardId));
+  printLeftForYou(board.runDir(summary.cardId), prefix);
   if (summary.waitingForBrowser) out(`${prefix}Waiting for the browser (${summary.waitingForBrowser} has it); it continues when the browser is free.`);
   else if (summary.status === "in_progress") out(`${prefix}Paused. Continue with: tequio run ${summary.cardId}`);
   else {
@@ -242,6 +252,7 @@ function cmdShow(board: Board, id: string): void {
   if (hint) out(`  next:    ${hint}`);
   const runDir = board.runDir(fm.id);
   if (!existsSync(runDir)) return;
+  printLeftForYou(runDir, "  ");
   const ws = loadState(runDir)?.code;
   if (ws) {
     out(`  branch:  ${ws.branch} (from ${ws.base.slice(0, 12)} in ${shown(ws.repo)})`);

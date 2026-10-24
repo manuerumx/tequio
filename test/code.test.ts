@@ -282,6 +282,25 @@ describe("code cards", () => {
     const t = setup();
     expect(findWork({ board: t.board, config: DEFAULT_CONFIG })).toEqual([{ id: "0007", reason: "ready", needsBrowser: false }]);
   });
+
+  it("goes to Review when the only failure is a push, which Tequio never does", async () => {
+    const push = { criterion: "The branch is pushed to origin", pass: false, evidence: "Not pushed.", needs_person: { action: "push", todo: `git push origin ${BRANCH}` } };
+    const tests = (exit_code: number) => [{ command: "npm test", exit_code, summary: exit_code ? "1 failed" : "all passed" }];
+    const verify = (exit_code: number) => (req: StageRequest) => ({
+      output: { ...defaultFakeOutput(req), verdict: "fail", criteria: [{ criterion: "greet() returns \"hi\"", pass: true, evidence: "ok" }, push], tests: tests(exit_code) },
+    });
+    const ok = setup({ verify: verify(0) });
+    expect((await ok.run()).status).toBe("review");
+    expect(ok.fake.requests.filter((r) => r.stage === "implement")).toHaveLength(1);
+    expect(cardView(ok.board, DEFAULT_CONFIG, readCard(ok.board.findCardPath("7"))).leftForYou).toEqual([
+      { criterion: "The branch is pushed to origin", action: "push", todo: `git push origin ${BRANCH}` },
+    ]);
+
+    // Failing tests are still a failure, so Implement retries.
+    const failing = setup({ "verify#1": verify(1), "verify#2": verify(0) });
+    expect((await failing.run()).status).toBe("review");
+    expect(failing.fake.requests.filter((r) => r.stage === "implement")).toHaveLength(2);
+  });
 });
 
 describe("git helpers", () => {

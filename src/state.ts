@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { BudgetSchema } from "./config.js";
 import { atomicWrite } from "./fsutil.js";
+import { PERSON_ACTIONS } from "./stages/envelope.js";
 import { STAGES, TequioError } from "./types.js";
 
 /** An extra section for a fresh-session prompt: reviewer feedback, verify findings, an earlier Q&A. */
@@ -24,6 +25,9 @@ const StepSchema = z.object({
 });
 export type Step = z.infer<typeof StepSchema>;
 
+/** Acceptance criteria only the person can meet (a git push, sending an email), from the last Verify. */
+const LeftForPersonSchema = z.array(z.object({ criterion: z.string(), action: z.enum(PERSON_ACTIONS), todo: z.string() }));
+
 /** Why the card stopped, and what it needs to continue. */
 const PendingSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("plan_approval"), stage: z.literal("plan"), attempt: z.number().int(), sessionId: z.string().optional() }),
@@ -42,13 +46,19 @@ const PendingSchema = z.discriminatedUnion("kind", [
   }),
   // `then` is the step to run once the budget allows it.
   z.object({ kind: z.literal("budget"), budgetAtStop: BudgetSchema, then: StepSchema }),
-  z.object({ kind: z.literal("verify"), attempt: z.number().int() }),
-  z.object({ kind: z.literal("review"), attempt: z.number().int() }),
+  z.object({ kind: z.literal("verify"), attempt: z.number().int(), leftForPerson: LeftForPersonSchema.optional() }),
+  z.object({ kind: z.literal("review"), attempt: z.number().int(), leftForPerson: LeftForPersonSchema.optional() }),
   z.object({ kind: z.literal("failed"), step: StepSchema }),
   // An OpenCode stage failed (a free model vanished, hit a limit, or gave no usable answer); no retry loop.
   z.object({ kind: z.literal("executor"), step: StepSchema, executor: z.string(), model: z.string(), error: z.string() }),
 ]);
 export type Pending = z.infer<typeof PendingSchema>;
+
+/** What the person must still do themselves, for a card at Review or Waiting (verify). */
+export function leftForPerson(state: RunState | null | undefined): z.infer<typeof LeftForPersonSchema> {
+  const p = state?.pending;
+  return p && (p.kind === "review" || p.kind === "verify") ? (p.leftForPerson ?? []) : [];
+}
 
 /** A code card's git worktree, created when the card is picked up. */
 const CodeWorkspaceSchema = z.object({

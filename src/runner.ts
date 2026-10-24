@@ -13,6 +13,7 @@ import { appendProgress, ensureProgress, readProgress, type ProgressEntry } from
 import { STAGE_DEFINITIONS } from "./stages/definitions.js";
 import { toJsonSchema, type StageEnvelope, type VerifyEnvelope } from "./stages/envelope.js";
 import { NOTE_HEADINGS, resumeMessages, systemPromptFor, userPromptFor } from "./stages/prompts.js";
+import { judgeVerify, leftForPersonText } from "./stages/verify.js";
 import { freshState, loadState, saveState, type CodeWorkspace, type RunState, type Step } from "./state.js";
 import { TequioError, type ExecutorName, type Stage, type Status, type WaitingReason } from "./types.js";
 
@@ -547,9 +548,15 @@ export async function runCard(deps: RunnerDeps, id: string, opts: { signal?: Abo
     if (attempt > 1 && existsSync(outPath) && !existsSync(backup)) copyFileSync(outPath, backup);
     writeFileSync(outPath, output.endsWith("\n") ? output : `${output}\n`);
 
-    const verdict = stage === "verify" ? (envelope as VerifyEnvelope).verdict : undefined;
+    const judged = stage === "verify" ? judgeVerify(envelope as VerifyEnvelope, card.fm.type) : undefined;
+    const verdict = judged ? (judged.pass ? "pass" : "fail") : undefined;
+    if (judged?.rejected.length) summary = `${summary.trimEnd()}\n\n${judged.rejected.join("\n")}`;
     stageProgress(verdict === "fail" ? "verify failed" : "done", summary);
     report(verdict === "fail" ? "verify_failed" : "completed");
+    const left = judged?.left ?? [];
+    const leftNote = left.length
+      ? `\n\nThese criteria need an action Tequio never takes, so they are left for the person. Don't attempt them or work around them:\n\n${leftForPersonText(left)}`
+      : "";
 
     if (stage === "research") {
       state.next = { stage: "plan", attempt: 1, notes: [] };
@@ -566,9 +573,12 @@ export async function runCard(deps: RunnerDeps, id: string, opts: { signal?: Abo
     } else if (stage === "implement") {
       state.next = { stage: "verify", attempt, notes: [] };
     } else if (verdict === "pass") {
-      state.pending = { kind: "review", attempt };
+      state.pending = { kind: "review", attempt, ...(left.length ? { leftForPerson: left } : {}) };
       save();
-      progress({ stage: "run", outcome: "review", summary: "All criteria passed. Ready for your review." });
+      const text = left.length
+        ? `All other criteria passed. Ready for your review. Left for you:\n\n${leftForPersonText(left)}`
+        : "All criteria passed. Ready for your review.";
+      progress({ stage: "run", outcome: "review", summary: text });
       updateCard(cardPath, { status: "review", stage: "verify", waiting_for: null, question: null });
       return;
     } else if (state.verifyRetries < config.verify.max_retries) {
@@ -577,12 +587,12 @@ export async function runCard(deps: RunnerDeps, id: string, opts: { signal?: Abo
       state.next = {
         stage: "implement",
         attempt: state.implementAttempt,
-        notes: [{ heading: NOTE_HEADINGS.verifyFindings, text: `The last result failed verification. Address every failed criterion below.\n\n${envelope.output_markdown}` }],
+        notes: [{ heading: NOTE_HEADINGS.verifyFindings, text: `The last result failed verification. Address every failed criterion below.${leftNote}\n\n${envelope.output_markdown}` }],
       };
     } else {
       const n = config.verify.max_retries;
       const text = `Verify still fails after ${n} ${n === 1 ? "retry" : "retries"}. See verify.md.`;
-      state.pending = { kind: "verify", attempt };
+      state.pending = { kind: "verify", attempt, ...(left.length ? { leftForPerson: left } : {}) };
       save();
       progress({ stage: "run", outcome: "waiting", summary: text });
       wait("verify", text);

@@ -17,14 +17,25 @@ export const StageEnvelopeSchema = z.object({
 });
 export type StageEnvelope = z.infer<typeof StageEnvelopeSchema>;
 
+/** Actions Tequio's rules forbid every stage; a criterion that needs one is left for the person. */
+export const PERSON_ACTIONS = ["push", "publish", "send", "purchase", "submit", "delete"] as const;
+export type PersonAction = (typeof PERSON_ACTIONS)[number];
+
 export const VerifyEnvelopeSchema = StageEnvelopeSchema.extend({
-  verdict: z.enum(["pass", "fail"]).describe('"pass" only if every acceptance criterion passes'),
+  verdict: z.enum(["pass", "fail"]).describe('"pass" only if every acceptance criterion passes, not counting criteria left for the person (needs_person)'),
   criteria: z
     .array(
       z.object({
         criterion: z.string().describe("The acceptance criterion, quoted from the card"),
         pass: z.boolean(),
         evidence: z.string().describe("Where in result.md it is met, or what is missing"),
+        needs_person: z
+          .object({
+            action: z.enum(PERSON_ACTIONS).describe("The forbidden action the criterion needs"),
+            todo: z.string().describe("What the person must do themselves, concretely (e.g. the exact command)"),
+          })
+          .optional()
+          .describe("Only for a criterion that can be met solely by an action Tequio's rules forbid (git push, publishing, sending, buying, submitting, deleting). Set pass to false."),
       }),
     )
     .describe("One entry per acceptance criterion on the card"),

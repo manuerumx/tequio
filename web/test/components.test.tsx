@@ -31,6 +31,7 @@ function card(over: Partial<CardView> = {}): CardView {
     branch: null,
     answerKind: null,
     canAllowOnce: false,
+    leftForYou: [],
     waitingForBrowser: null,
     researchExecutor: "claude",
     implementExecutor: "claude",
@@ -152,6 +153,20 @@ describe("ActionPanel", () => {
     render(<ActionPanel card={card({ status: "review" })} notify={notify} />);
     fireEvent.click(screen.getByRole("button", { name: "Approve → Done" }));
     await waitFor(() => expect(notify).toHaveBeenCalledWith("Card 0007 is already running", "error"));
+  });
+
+  it("lists what Verify left for you at Review and at Waiting (verify)", () => {
+    const leftForYou = [{ criterion: "The branch is pushed to origin", action: "push", todo: "git push origin tequio/0007-x" }];
+    const { unmount } = render(<ActionPanel card={card({ status: "review", leftForYou })} notify={() => {}} />);
+    expect(screen.getByTestId("left-for-you").textContent).toContain("The branch is pushed to origin: git push origin tequio/0007-x");
+    unmount();
+    render(<ActionPanel card={card({ status: "waiting", waitingFor: "verify", question: "Verify still fails.", leftForYou })} notify={() => {}} />);
+    expect(screen.getByTestId("left-for-you")).toBeTruthy();
+  });
+
+  it("shows no list when nothing is left for you", () => {
+    render(<ActionPanel card={card({ status: "review" })} notify={() => {}} />);
+    expect(screen.queryByTestId("left-for-you")).toBeNull();
   });
 });
 

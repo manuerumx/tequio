@@ -6,6 +6,23 @@ import { BudgetEditor } from "./Settings";
 
 export type Notify = (message: string, tone?: "ok" | "error") => void;
 
+/** Criteria only the person can meet (Tequio never pushes, publishes or sends), with what to do. */
+function LeftForYou({ card }: { card: CardView }) {
+  if (!card.leftForYou.length) return null;
+  return (
+    <div className="notice notice--attention left-for-you" data-testid="left-for-you">
+      <strong>Left for you</strong> (Tequio never does these):
+      <ul>
+        {card.leftForYou.map((l) => (
+          <li key={l.criterion}>
+            {l.criterion}: <span className="left-for-you__todo">{l.todo}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 /** What the card needs from you right now, with the matching buttons. */
 export function ActionPanel({ card, notify }: { card: CardView; notify: Notify }) {
   const [busy, setBusy] = useState(false);
@@ -80,6 +97,7 @@ export function ActionPanel({ card, notify }: { card: CardView; notify: Notify }
     return (
       <div className="panel" data-testid="panel-verify">
         <Notice tone="attention">{card.question} The findings are under Outputs → verify.md.</Notice>
+        <LeftForYou card={card} />
         <TextAction label="Send it back to Implement" placeholder="What should change?" button="Send back" primary busy={busy} onSubmit={(t) => act("send-back", t)} />
         <div className="panel__row">
           <button type="button" className="btn" disabled={busy} onClick={() => void act("approve")}>
@@ -119,6 +137,7 @@ export function ActionPanel({ card, notify }: { card: CardView; notify: Notify }
             ? `Verify passed. Read result.md and branch.md under Outputs, then approve it or send it back. Approving removes the worktree and keeps ${card.branch ?? "the branch"} for you to merge.`
             : "Verify passed. Read result.md under Outputs, then approve it or send it back."}
         </Notice>
+        <LeftForYou card={card} />
         <div className="panel__row">
           <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void act("approve")}>
             Approve → Done

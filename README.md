@@ -239,6 +239,11 @@ Run them with `npm run tequio -- <command>` or `npx tsx src/cli.ts <command>`. U
   - The plan gate is on by default (`gates.plan`), and `gate_plan` on a card overrides it. With the gate off, `plan.md` is still written.
   - Review is always on.
   - Verify runs fresh every time. A failure sends its findings back to Implement, up to `verify.max_retries` (default 2), then the card waits with `waiting_for: verify`.
+  - **Left for you.** Some criteria can only be met by an action Tequio never takes, like "the branch is pushed" or "the summary is emailed".
+    - Verify flags them with `needs_person` (`push`, `publish`, `send`, `purchase`, `submit` or `delete`) and says what you need to do.
+    - If those are the only failures, and a code card's tests pass, the card goes straight to Review with no Implement retries.
+    - Review and `tequio show` then list what is left for you.
+    - Tequio accepts a flag only where the card type can't take that action. Browse cards accept none of these, because they can submit or send with Allow once. Mixed cards accept only `push` and `publish`.
 - **Budget.** Each stage is capped at what's left of the card's `max_turns` and `max_usd`. A stop saves partial output to `<stage>.partial.md` and waits with `waiting_for: budget`. Raising the budget, with `tequio budget` or by editing the card, resumes the stage; the dispatcher notices edits to the card file. Costs are the SDK's client-side estimates. Keep a spend limit on the Console workspace as the outer cap. A stage that crashes partway may not have its spend recorded.
 - **Recovery.** On startup, the dispatcher (and `tequio run`) continues any `in_progress` card that no live process holds, resuming the interrupted session when one was recorded. Ctrl-C or SIGTERM pauses the running stage, and it resumes next time.
 - **Dispatcher.** Only one dispatcher runs per board (`.board/.dispatcher.lock`). It runs queued and recovered cards first, then Ready cards with the lowest id first, up to `concurrency` (default 1). It watches `cards/` and rescans every 5 s.

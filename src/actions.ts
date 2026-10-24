@@ -12,7 +12,7 @@ import { branchExists, removeWorktree, renameBranch } from "./git.js";
 import { publishResearch } from "./publish.js";
 import { cancelRequestPath, recoveryStep } from "./runner.js";
 import { NOTE_HEADINGS, resumeMessages } from "./stages/prompts.js";
-import { freshState, loadState, saveState, type RunState, type Step } from "./state.js";
+import { freshState, leftForPerson, loadState, saveState, type RunState, type Step } from "./state.js";
 import { TequioError, type Stage } from "./types.js";
 
 export interface ActionContext {
@@ -76,7 +76,8 @@ export function approve(ctx: ActionContext, id: string): string {
       return queuedMessage(fm, "Plan approved.");
     }
     if (fm.status === "waiting" && fm.waiting_for === "verify") {
-      c.state.pending = { kind: "review", attempt: c.state.implementAttempt };
+      const left = leftForPerson(c.state);
+      c.state.pending = { kind: "review", attempt: c.state.implementAttempt, ...(left.length ? { leftForPerson: left } : {}) };
       saveState(c.runDir, c.state);
       updateCard(c.path, { status: "review", waiting_for: null, question: null });
       appendProgress(c.runDir, { time: now, stage: "run", outcome: "review", summary: "Moved to Review as is, although Verify failed." });

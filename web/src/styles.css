@@ -226,6 +226,13 @@ textarea {
 .notice .markdown {
   margin-top: 4px;
 }
+.left-for-you ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+.left-for-you__todo {
+  overflow-wrap: anywhere;
+}
 
 /* App frame */
 

@@ -39,6 +39,8 @@ export interface CardView {
   answerKind: "question" | "blocked" | "branch" | null;
   /** A stopped browser action the person may allow once. */
   canAllowOnce: boolean;
+  /** At Review or Waiting (verify): criteria only the person can meet (a git push, sending an email), and what to do. */
+  leftForYou: { criterion: string; action: string; todo: string }[];
   /** The card's next stage needs the browser, which someone else has: who. */
   waitingForBrowser: string | null;
   /** Who runs the card's Research: "claude" or "opencode/<model>". */
