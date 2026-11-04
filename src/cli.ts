@@ -171,6 +171,11 @@ async function cmdRun(board: Board, id: string, forced?: ExecutorName): Promise<
 
 const stamp = () => new Date().toTimeString().slice(0, 8);
 
+/** Files in cards/ the board skips because of their name; the dispatcher reports cards that don't parse. */
+function warnSkippedFiles(board: Board): void {
+  for (const { name, reason } of board.skippedCardFiles()) process.stderr.write(`warning: ${shown(join(board.cardsDir, name))} isn't on the board. ${reason}\n`);
+}
+
 function dispatchEvents(board: Board): DispatcherEvents {
   return {
     onStart: (id, reason) => out(`[${stamp()}] ${reason === "ready" ? "Starting" : "Continuing"} card ${id}`),
@@ -201,6 +206,7 @@ async function cmdDispatch(board: Board, forced?: ExecutorName): Promise<number>
   const live = new LiveConfig(board.configPath, config, (message) => events.onError?.(null, new Error(message)));
   const dispatcher = new Dispatcher(runnerDeps(board, config, forced, true, () => live.get()), events, { config: () => live.get() });
   out(`Dispatching ${board.root} (concurrency ${config.concurrency}). Ctrl-C to stop; running stages pause and resume next time.`);
+  warnSkippedFiles(board);
   await dispatcher.start();
   await untilStopped(() => dispatcher.stop());
   return 0;
@@ -215,6 +221,7 @@ async function cmdServe(board: Board, port: number, forced?: ExecutorName): Prom
   out(`Tequio board for ${board.root}${forced ? ` (${forced} executor)` : ""}`);
   out(`Open: ${served.url}`);
   out("The dispatcher runs here too. Ctrl-C to stop; running stages pause and resume next time.");
+  warnSkippedFiles(board);
   await untilStopped(() => served.stop());
   return 0;
 }

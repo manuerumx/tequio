@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono, type Context } from "hono";
 import { streamSSE } from "hono/streaming";
@@ -31,7 +31,7 @@ import type { ExecutorName } from "../types.js";
 import { allowedRepos, boardBaseDir, usesRepo } from "../code.js";
 import { readCard, writeCardBody } from "../card.js";
 import type { Config } from "../config.js";
-import type { ActionName, BoardEvent, BoardResponse, PrPreview, Stage } from "../shared/api-types.js";
+import type { ActionName, BoardEvent, BoardResponse, CardView, PrPreview, SkippedFile, Stage } from "../shared/api-types.js";
 import { describeLogRecord } from "../shared/describe.js";
 import { TequioError } from "../types.js";
 import { JsonlTail, type BoardWatcher } from "./events.js";
@@ -111,11 +111,16 @@ export function createApp(opts: AppOptions): Hono {
 
   app.get("/api/board", (c) => {
     const config = opts.config();
-    const cards = board
-      .cardFiles()
-      .map(({ path }) => readCardSafe(path))
-      .filter((card) => card !== null)
-      .map((card) => cardView(board, config, card));
+    const cards: CardView[] = [];
+    const skippedFiles: SkippedFile[] = board.skippedCardFiles();
+    for (const { path } of board.cardFiles()) {
+      try {
+        cards.push(cardView(board, config, readCard(path)));
+      } catch (err) {
+        const message = (err as Error).message;
+        skippedFiles.push({ name: basename(path), reason: message.startsWith(`${path}: `) ? message.slice(path.length + 2) : message });
+      }
+    }
     const repos = allowedRepos(config, boardBaseDir(board)).map((r) => ({ label: r.label, path: r.path, test: r.test }));
     const res: BoardResponse = {
       root: board.root,
@@ -125,6 +130,7 @@ export function createApp(opts: AppOptions): Hono {
       repos,
       opencodeModels: config.opencode.models,
       configError: opts.configError?.() ?? null,
+      skippedFiles,
     };
     return c.json(res);
   });
@@ -294,9 +300,11 @@ export function createApp(opts: AppOptions): Hono {
       };
       const onRun = (id: string, file: string) => send({ type: "run", id, file });
       const onConfig = () => send({ type: "config" });
+      const onFiles = () => send({ type: "files" });
       watcher.on("card", onCard);
       watcher.on("run", onRun);
       watcher.on("config", onConfig);
+      watcher.on("files", onFiles);
       await stream.writeSSE({ event: "ready", data: "{}" });
       while (!stream.aborted) {
         await stream.sleep(heartbeat);
@@ -305,6 +313,7 @@ export function createApp(opts: AppOptions): Hono {
       watcher.off("card", onCard);
       watcher.off("run", onRun);
       watcher.off("config", onConfig);
+      watcher.off("files", onFiles);
     }),
   );
 

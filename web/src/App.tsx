@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { STATUS_ORDER, type BoardResponse, type CardView } from "../../src/shared/api-types";
+import { STATUS_ORDER, type BoardResponse, type CardView, type SkippedFile } from "../../src/shared/api-types";
 import { api, ApiError, subscribeBoard, type ConnectionState } from "./api";
 import type { Notify } from "./components/ActionPanel";
 import { Board } from "./components/Board";
@@ -33,6 +33,8 @@ export function App() {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
+  const hasSkippedRef = useRef(false);
+  hasSkippedRef.current = (board?.skippedFiles.length ?? 0) > 0;
   const refreshTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   // One drawer refresh per burst of file events (a stage writes several files at once).
   const refreshSoon = useCallback(() => {
@@ -61,12 +63,15 @@ export function App() {
     load();
     return subscribeBoard(
       (e) => {
-        // config.yaml changed: defaults, repos, models and the error banner come from it.
-        if (e.type === "config") {
+        // config.yaml changed (defaults, repos, models and its error banner come from it),
+        // or a file in cards/ the board skips did: reload.
+        if (e.type === "config" || e.type === "files") {
           load();
           return;
         }
         if (e.type === "card") {
+          // A card that stopped parsing (null) or started again changes the skipped-files banner.
+          if (!e.card || hasSkippedRef.current) load();
           setCards((prev) => {
             const next = new Map(prev);
             if (e.card) next.set(e.id, e.card);
@@ -173,13 +178,16 @@ export function App() {
           New card
         </button>
       </header>
-      {loadError && <div className="notice notice--error banner">{loadError}</div>}
-      {!loadError && board?.configError && (
-        <div className="notice notice--error banner" role="alert">
-          <strong>config.yaml has an error; the last good settings stay in use until it's fixed.</strong>
-          <pre className="banner__detail">{board.configError}</pre>
-        </div>
-      )}
+      <div className="banners">
+        {loadError && <div className="notice notice--error">{loadError}</div>}
+        {!loadError && board?.configError && (
+          <div className="notice notice--error" role="alert">
+            <strong>config.yaml has an error; the last good settings stay in use until it's fixed.</strong>
+            <pre className="banner__detail">{board.configError}</pre>
+          </div>
+        )}
+        {!loadError && board && board.skippedFiles.length > 0 && <SkippedFiles files={board.skippedFiles} />}
+      </div>
       <div className="workspace">
         {showSettings ? (
           <SettingsPage notify={notify} onClose={() => openSettings(false)} onSaved={load} />
@@ -215,6 +223,24 @@ export function App() {
           </div>
         ))}
       </div>
+    </div>
+  );
+}
+
+function SkippedFiles({ files }: { files: SkippedFile[] }) {
+  const n = files.length;
+  return (
+    <div className="notice notice--attention" role="status">
+      <strong>
+        {n === 1 ? "1 file in cards/ isn't" : `${n} files in cards/ aren't`} on the board.
+      </strong>
+      <ul className="banner__list">
+        {files.map((f) => (
+          <li key={f.name}>
+            <code>{f.name}</code>: {f.reason}
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

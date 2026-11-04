@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
@@ -200,6 +200,23 @@ describe("board", () => {
     expect(created.path).toBe(join(board.cardsDir, "0008-compare-static-site-generators.card.md"));
     expect(board.findCardPath("8")).toBe(created.path);
     expect(() => board.findCardPath("42")).toThrow(/No card 0042/);
+  });
+
+  it("lists files in cards/ it skips because of their name", () => {
+    const board = tempBoard();
+    writeCard(board);
+    writeFileSync(join(board.cardsDir, "0004-key-commitment.md"), PRD_CARD.replace("id: 0007", 'id: "0004"'));
+    writeFileSync(join(board.cardsDir, "0005-no-frontmatter.md"), "## Goal\nx\n");
+    writeFileSync(join(board.cardsDir, "notes.txt"), "x");
+    writeFileSync(join(board.cardsDir, ".DS_Store"), "x");
+    writeFileSync(join(board.cardsDir, "0007-x.card.md.tmp-1-ab"), "x");
+    mkdirSync(join(board.cardsDir, "archive"));
+    expect(board.skippedCardFiles()).toEqual([
+      { name: "0004-key-commitment.md", reason: expect.stringMatching(/NNNN-title\.card\.md.*Rename it to 0004-key-commitment\.card\.md\./) },
+      { name: "0005-no-frontmatter.md", reason: expect.stringMatching(/Renaming it to 0005-no-frontmatter\.card\.md isn't enough: missing YAML frontmatter/) },
+      { name: "notes.txt", reason: expect.not.stringMatching(/Renam/) },
+    ]);
+    expect(board.cardFiles().map((c) => c.id)).toEqual(["0007"]);
   });
 
   it("slugifies titles", () => {

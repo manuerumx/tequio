@@ -15,6 +15,8 @@ export interface BoardWatcherEvents {
   log: [id: string, stage: Stage];
   /** config.yaml changed (a hand edit, or Settings); found by the rescan. */
   config: [];
+  /** A file in cards/ that isn't a card file appeared, changed or went away. */
+  files: [];
 }
 
 /**
@@ -27,6 +29,7 @@ export class BoardWatcher extends EventEmitter<BoardWatcherEvents> {
   private rescanTimer?: NodeJS.Timeout;
   private signatures = new Map<string, string>();
   private configSignature = "";
+  private skippedSignature = "";
 
   constructor(
     private readonly board: Board,
@@ -39,6 +42,7 @@ export class BoardWatcher extends EventEmitter<BoardWatcherEvents> {
   async start(): Promise<void> {
     this.signatures = this.cardSignatures();
     this.configSignature = this.configStamp();
+    this.skippedSignature = this.skippedStamp();
     // File events can be missed (macOS merges or drops them, especially right
     // after a watch starts); a cheap rescan of card files heals that.
     this.rescanTimer = setInterval(() => this.rescan(), this.opts.rescanMs ?? 5000);
@@ -83,12 +87,25 @@ export class BoardWatcher extends EventEmitter<BoardWatcherEvents> {
     }
   }
 
-  /** Emit `card` for cards whose file or lock changed since the last look, and `config` when config.yaml did. */
+  /** Names of the files in cards/ the board skips. */
+  private skippedStamp(): string {
+    return this.board.skippedCardNames().join("\n");
+  }
+
+  /**
+   * Emit `card` for cards whose file or lock changed since the last look,
+   * `config` when config.yaml did, and `files` when the skipped files did.
+   */
   rescan(): void {
     const config = this.configStamp();
     if (config !== this.configSignature) {
       this.configSignature = config;
       this.emit("config");
+    }
+    const skipped = this.skippedStamp();
+    if (skipped !== this.skippedSignature) {
+      this.skippedSignature = skipped;
+      this.emit("files");
     }
     const next = this.cardSignatures();
     for (const [id, sig] of next) if (this.signatures.get(id) !== sig) this.emit("card", id);
@@ -111,8 +128,13 @@ export class BoardWatcher extends EventEmitter<BoardWatcherEvents> {
   classify(path: string): void {
     const inCards = relative(this.board.cardsDir, path);
     if (!inCards.startsWith("..") && !inCards.includes(sep)) {
-      const m = CARD_FILE_RE.exec(basename(path));
+      const name = basename(path);
+      const m = CARD_FILE_RE.exec(name);
       if (m) this.emit("card", padId(m[1]!));
+      else if (!name.startsWith(".")) {
+        this.skippedSignature = this.skippedStamp();
+        this.emit("files");
+      }
       return;
     }
     const parts = relative(this.board.runsDir, path).split(sep);

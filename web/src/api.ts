@@ -69,7 +69,7 @@ export function subscribeBoard(onEvent: (e: BoardEvent) => void, onState: (s: Co
   onState("connecting");
   source.addEventListener("ready", () => onState("live"));
   source.addEventListener("error", () => onState(source.readyState === EventSource.CLOSED ? "offline" : "connecting"));
-  for (const type of ["card", "run", "config"] as const) {
+  for (const type of ["card", "run", "config", "files"] as const) {
     source.addEventListener(type, (e) => onEvent(JSON.parse((e as MessageEvent).data) as BoardEvent));
   }
   return () => source.close();

@@ -93,6 +93,13 @@ export interface BoardResponse {
   opencodeModels: string[];
   /** config.yaml has an error (a hand edit); the board and dispatcher keep the last good settings. */
   configError: string | null;
+  /** Files in cards/ the board isn't showing: a name that isn't NNNN-title.card.md, or a card that doesn't parse. */
+  skippedFiles: SkippedFile[];
+}
+
+export interface SkippedFile {
+  name: string;
+  reason: string;
 }
 
 /** One `tequio compare` run of a card. */
@@ -105,7 +112,9 @@ export interface CompareRun {
 export type BoardEvent =
   | { type: "card"; id: string; card: CardView | null }
   | { type: "run"; id: string; file: string }
-  | { type: "config" };
+  | { type: "config" }
+  /** A file in cards/ that isn't a card file appeared, changed or went away. */
+  | { type: "files" };
 
 export type ActionName = "approve" | "revise" | "answer" | "allow" | "send-back" | "retry" | "use-claude" | "cancel" | "reset";
 

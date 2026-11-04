@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readCard } from "../src/card.js";
@@ -113,8 +113,13 @@ describe("cards API", () => {
     const t = setup();
     writeCard(t.board);
     writeFileSync(join(t.board.cardsDir, "0009-broken.card.md"), "not a card");
+    writeFileSync(join(t.board.cardsDir, "0010-misnamed.md"), PRD_CARD.replace("id: 0007", 'id: "0010"'));
     const board = (await (await t.get("/api/board")).json()) as BoardResponse;
     expect(board.cards).toHaveLength(1);
+    expect(board.skippedFiles).toEqual([
+      { name: "0010-misnamed.md", reason: expect.stringContaining("Rename it to 0010-misnamed.card.md.") },
+      { name: "0009-broken.card.md", reason: "missing YAML frontmatter (--- ... ---) at the top" },
+    ]);
     expect(board.cards[0]).toMatchObject({
       id: "0007",
       status: "ready",
@@ -321,6 +326,8 @@ describe("live updates", () => {
     expect(await stream.next()).toMatchObject({ data: { id: "0099", card: null } });
     t.watcher.emit("run", "0007", "plan.md");
     expect(await stream.next()).toMatchObject({ event: "run", data: { id: "0007", file: "plan.md" } });
+    t.watcher.emit("files");
+    expect(await stream.next()).toEqual({ event: "files", data: { type: "files" } });
     await stream.close();
   });
 
@@ -423,6 +430,27 @@ describe("BoardWatcher rescan", () => {
       await vi.waitFor(() => expect(events).toEqual(["0007"]), { timeout: 1000 });
       writeCard(board, PRD_CARD.replace("id: 0007", 'id: "0008"'), "0008-other.card.md");
       await vi.waitFor(() => expect(events).toEqual(["0007", "0008"]), { timeout: 1000 });
+    } finally {
+      await watcher.close();
+    }
+  });
+
+  it("reports files in cards/ it skips as they come and go", async () => {
+    const board = tempBoard();
+    writeCard(board);
+    const watcher = new BoardWatcher(board, 10, { rescanMs: 30, fileEvents: false });
+    let files = 0;
+    watcher.on("files", () => files++);
+    await watcher.start();
+    try {
+      const misnamed = join(board.cardsDir, "0008-other.md");
+      writeFileSync(misnamed, PRD_CARD);
+      await vi.waitFor(() => expect(files).toBe(1), { timeout: 1000 });
+      writeFileSync(join(board.cardsDir, ".DS_Store"), "x");
+      await new Promise((r) => setTimeout(r, 80));
+      expect(files).toBe(1);
+      renameSync(misnamed, join(board.cardsDir, "0008-other.card.md"));
+      await vi.waitFor(() => expect(files).toBe(2), { timeout: 1000 });
     } finally {
       await watcher.close();
     }

@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { CARD_FILE_RE, newCardText, padId, slugify, type Card } from "./card.js";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
+import { CARD_FILE_RE, newCardText, padId, parseCard, slugify, type Card } from "./card.js";
 import { CONFIG_TEMPLATE, loadConfig, type Config } from "./config.js";
 import { TequioError } from "./types.js";
 
@@ -79,6 +79,23 @@ export class Board {
       .sort((a, b) => a.id.localeCompare(b.id));
   }
 
+  /**
+   * Names of files in cards/ the board doesn't read because their name isn't
+   * NNNN-title.card.md. Dotfiles and atomic-write temp files aren't listed.
+   */
+  skippedCardNames(): string[] {
+    if (!existsSync(this.cardsDir)) return [];
+    return readdirSync(this.cardsDir, { withFileTypes: true })
+      .filter((e) => e.isFile() && !e.name.startsWith(".") && !e.name.includes(".tmp-") && !CARD_FILE_RE.test(e.name))
+      .map((e) => e.name)
+      .sort();
+  }
+
+  /** The skipped files with what to do about each. */
+  skippedCardFiles(): { name: string; reason: string }[] {
+    return this.skippedCardNames().map((name) => ({ name, reason: skippedReason(join(this.cardsDir, name)) }));
+  }
+
   findCardPath(id: string): string {
     const want = padId(id);
     const matches = this.cardFiles().filter((c) => c.id === want);
@@ -106,5 +123,21 @@ export class Board {
     const path = join(this.cardsDir, `${id}-${slugify(title)}.card.md`);
     writeFileSync(path, newCardText({ id, title, type, status, body, repo }), { flag: "wx" });
     return { id, path };
+  }
+}
+
+/** Why a misnamed file isn't on the board, and whether renaming it is enough. */
+function skippedReason(path: string): string {
+  const base = "Card files are named NNNN-title.card.md, so the board doesn't read it.";
+  const name = basename(path);
+  if (!/^\d+-.+\.md$/.test(name)) return base;
+  const renamed = join(dirname(path), name.replace(/\.md$/, ".card.md"));
+  try {
+    parseCard(readFileSync(path, "utf8"), renamed);
+    return `${base} Rename it to ${basename(renamed)}.`;
+  } catch (err) {
+    const message = (err as Error).message;
+    const detail = message.startsWith(`${renamed}: `) ? message.slice(renamed.length + 2) : message;
+    return `${base} Renaming it to ${basename(renamed)} isn't enough: ${detail}`;
   }
 }
