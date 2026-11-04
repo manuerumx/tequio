@@ -19,6 +19,7 @@ import { runCard, type RunnerDeps, type RunSummary } from "./runner.js";
 import { leftForPerson, loadState } from "./state.js";
 import { LiveConfig } from "./settings.js";
 import { openPr, planPr, prAvailability } from "./pr.js";
+import { addDrafts, draftsSummary, planDrafts } from "./drafts.js";
 import { startServer } from "./server/serve.js";
 import { describeEvent } from "./shared/describe.js";
 import { CARD_TYPES, EXECUTOR_NAMES, STAGES, TequioError, type CardType, type ExecutorName } from "./types.js";
@@ -50,6 +51,7 @@ Gates
   use-claude <id>                Run the stage OpenCode couldn't finish on Claude instead
   cancel <id>                    Stop an in-progress card, or one waiting for an answer (it moves to Failed)
   pr <id> [--yes]                Push a code card's branch and open a draft pull request with gh (repos with pr in repos.allow)
+  add-drafts <id> [--yes]        Add the card drafts a research card wrote (work/cards/) to the Backlog
 
 Options
   --board <path>                 Board folder (default: $TEQUIO_BOARD or ./.board)
@@ -57,7 +59,7 @@ Options
   --repo <path>                  new: the repo a code or mixed card works in (must be on repos.allow)
   --ready                        new: create the card in Ready
   --executor <name>              run, dispatch, serve: use this executor for every stage (fake = free dry run)
-  --yes                          pr: don't ask before pushing
+  --yes                          pr, add-drafts: don't ask first
   -h, --help                     Show this help
 `;
 
@@ -276,6 +278,35 @@ async function cmdPr(board: Board, id: string, yes: boolean): Promise<number> {
   return 0;
 }
 
+async function cmdAddDrafts(board: Board, id: string, yes: boolean): Promise<number> {
+  const ctx = { board, config: board.loadConfig() };
+  const plan = planDrafts(ctx, id);
+  out(`Card ${plan.cardId}: add ${plan.add.length} card ${plan.add.length === 1 ? "draft" : "drafts"} to the Backlog${plan.renumbered ? " (renumbered: some ids were taken)" : ""}:`);
+  for (const d of plan.add) {
+    const executors = d.research === "claude" && d.implement === "claude" ? "" : `; Research ${d.research}, Implement ${d.implement}`;
+    out(`  ${d.id}${d.from ? ` (was ${d.from})` : ""} ${d.title} [${d.type}${d.repo ? `, ${d.repo}` : ""}${executors}]`);
+  }
+  if (plan.invalid.length) {
+    out();
+    out("Left out:");
+    for (const d of plan.invalid) out(`  ${d.file}: ${d.reason}`);
+  }
+  if (plan.added.length) out(`Added earlier: ${plan.added.map((a) => a.id).join(", ")}`);
+  out();
+  if (!yes) {
+    if (!process.stdin.isTTY) throw new TequioError("tequio add-drafts asks first; pass --yes to run it without a terminal.");
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    const reply = (await rl.question("Add them to the Backlog? [y/N] ")).trim().toLowerCase();
+    rl.close();
+    if (reply !== "y" && reply !== "yes") {
+      out("Nothing was added.");
+      return 1;
+    }
+  }
+  out(addDrafts(ctx, id));
+  return 0;
+}
+
 function cmdShow(board: Board, id: string): void {
   const config = board.loadConfig();
   const path = board.findCardPath(id);
@@ -294,6 +325,15 @@ function cmdShow(board: Board, id: string): void {
   const runDir = board.runDir(fm.id);
   if (!existsSync(runDir)) return;
   printLeftForYou(runDir, "  ");
+  const drafts = draftsSummary({ board, config }, readCard(path), loadState(runDir));
+  if (drafts) {
+    const parts = [
+      ...(drafts.pending ? [`${drafts.pending} to add${drafts.canAdd ? ` (tequio add-drafts ${fm.id})` : " at Review"}`] : []),
+      ...(drafts.invalid ? [`${drafts.invalid} invalid`] : []),
+      ...(drafts.added.length ? [`added as ${drafts.added.join(", ")}`] : []),
+    ];
+    out(`  drafts:  ${parts.join("; ")}`);
+  }
   const ws = loadState(runDir)?.code;
   if (ws) {
     out(`  branch:  ${ws.branch} (from ${ws.base.slice(0, 12)} in ${shown(ws.repo)})`);
@@ -469,6 +509,8 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     case "pr":
       return cmdPr(board, id(), values.yes ?? false);
+    case "add-drafts":
+      return cmdAddDrafts(board, id(), values.yes ?? false);
     default:
       throw new TequioError(`Unknown command "${command}". See tequio --help.`);
   }

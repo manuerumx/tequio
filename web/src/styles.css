@@ -241,6 +241,23 @@ textarea {
 .left-for-you__todo {
   overflow-wrap: anywhere;
 }
+.drafts,
+.drafts-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+.drafts-preview__list {
+  margin: 0;
+  padding-left: 18px;
+  max-height: 320px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+.drafts-preview__list li + li {
+  margin-top: 4px;
+}
 .pr-preview {
   display: flex;
   flex-direction: column;

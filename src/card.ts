@@ -266,6 +266,13 @@ export function slugify(title: string): string {
   return slug || "card";
 }
 
+/** A one-line YAML flow mapping, e.g. { max_turns: 60, max_usd: 5 }; null stays null. */
+function flowMap(value: Record<string, unknown> | null): string {
+  if (value === null) return "null";
+  const entries = Object.entries(value).filter(([, v]) => v !== undefined);
+  return `{ ${entries.map(([k, v]) => `${k}: ${v !== null && typeof v === "object" ? flowMap(v as Record<string, unknown>) : renderScalar(v as ScalarValue)}`).join(", ")} }`;
+}
+
 export function newCardText(opts: {
   id: string;
   title: string;
@@ -273,6 +280,10 @@ export function newCardText(opts: {
   status: "backlog" | "ready";
   body?: string;
   repo?: string | null;
+  /** Kept from a card draft; new cards leave these to config. */
+  gatePlan?: boolean | null;
+  budget?: CardFrontmatter["budget"];
+  stages?: CardFrontmatter["stages"];
 }): string {
   // A comment needs a space before its "#", however long the value is.
   const line = (kv: string, comment?: string) => (comment ? `${kv.padEnd(23)} # ${comment}` : kv);
@@ -283,14 +294,15 @@ export function newCardText(opts: {
     line(`type: ${opts.type}`, "research | code | browse | mixed"),
     line(`status: ${opts.status}`, "backlog | ready | in_progress | waiting | review | done | failed"),
     line("stage: null", "research | plan | implement | verify"),
-    line("gate_plan: null", "null uses config gates.plan"),
+    line(`gate_plan: ${opts.gatePlan ?? null}`, "null uses config gates.plan"),
     line(`repo: ${opts.repo ? renderScalar(opts.repo) : "null"}`, "code cards: path to the repo"),
-    line("budget: null", "e.g. { max_turns: 60, max_usd: 5 }; null uses config"),
+    line(`budget: ${flowMap(opts.budget ?? null)}`, "e.g. { max_turns: 60, max_usd: 5 }; null uses config"),
     line("cost_usd: 0"),
     line("turns: 0"),
     line("question: null", "set when the card needs you"),
     line("waiting_for: null", "plan_approval | answer | budget | verify"),
     line("error: null"),
+    ...(opts.stages && Object.keys(opts.stages).length ? [line(`stages: ${flowMap(opts.stages)}`)] : []),
   ];
   const body = opts.body?.trim() ? opts.body : CARD_BODY_TEMPLATE;
   return `---\n${fm.join("\n")}\n---\n${body.endsWith("\n") ? body : `${body}\n`}`;

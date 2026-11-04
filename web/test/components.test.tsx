@@ -37,6 +37,8 @@ function card(over: Partial<CardView> = {}): CardView {
     leftForYou: [],
     pr: null,
     canOpenPr: false,
+    drafts: null,
+    canAddDrafts: false,
     waitingForBrowser: null,
     researchExecutor: "claude",
     implementExecutor: "claude",
@@ -190,6 +192,50 @@ describe("ActionPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Push and open draft PR" }));
     await waitFor(() => expect(notify).toHaveBeenCalledWith("Draft pull request for card 0007: https://github.com/acme/demo/pull/42.", "ok"));
     expect(fetch.mock.calls[1]![1]).toMatchObject({ method: "POST", headers: { "content-type": "application/json", "x-tequio": "1" } });
+  });
+
+  it("previews card drafts before adding them, and adds only on the second click", async () => {
+    const preview = {
+      cardId: "0007",
+      cards: [
+        { file: "0002-a.card.md", id: "0003", from: "0002", title: "Fix the parser", type: "code", repo: "~/demo", research: "opencode/glm-5.3-flash-free", implement: "claude" },
+        { file: "0003-b.card.md", id: "0004", from: "0003", title: "Write the report", type: "research", repo: null, research: "claude", implement: "claude" },
+      ],
+      invalid: [{ file: "0004-c.card.md", reason: "stages.research: opencode/x is not on opencode.models." }],
+      added: [],
+      renumbered: true,
+    };
+    const fetch = vi.fn(async (_url: string, init?: RequestInit) => {
+      const data = init?.method === "POST" ? { message: "Added 2 cards to Backlog: 0003, 0004.", card: card() } : preview;
+      return new Response(JSON.stringify(data), { status: 200, headers: { "content-type": "application/json" } });
+    });
+    vi.stubGlobal("fetch", fetch);
+    const notify = vi.fn();
+    render(<ActionPanel card={card({ status: "review", drafts: { pending: 2, invalid: 1, added: [] }, canAddDrafts: true })} notify={notify} />);
+    expect(screen.getByTestId("drafts").textContent).toContain("1 draft has problems");
+
+    fireEvent.click(screen.getByRole("button", { name: "Add 2 draft cards to Backlog…" }));
+    const shown = await screen.findByTestId("drafts-preview");
+    expect(shown.textContent).toContain("0003 (was 0002) Fix the parser");
+    expect(shown.textContent).toContain("Research opencode/glm-5.3-flash-free, Implement claude");
+    expect(shown.textContent).toContain("ids were taken");
+    expect(shown.textContent).toContain("0004-c.card.md: stages.research");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls[0]![0]).toBe("/api/cards/0007/drafts");
+
+    fireEvent.click(screen.getByRole("button", { name: "Add 2 cards" }));
+    await waitFor(() => expect(notify).toHaveBeenCalledWith("Added 2 cards to Backlog: 0003, 0004.", "ok"));
+    expect(fetch.mock.calls[1]![1]).toMatchObject({ method: "POST", headers: { "content-type": "application/json", "x-tequio": "1" } });
+  });
+
+  it("shows added drafts once they are on the board, and no button where drafts can't be added", () => {
+    const { unmount } = render(<ActionPanel card={card({ status: "done", drafts: { pending: 0, invalid: 0, added: ["0028", "0029"] } })} notify={() => {}} />);
+    expect(screen.getByTestId("drafts").textContent).toContain("Added to Backlog: 0028, 0029.");
+    expect(buttons().some((b) => b?.startsWith("Add "))).toBe(false);
+    unmount();
+    render(<ActionPanel card={card({ status: "review", drafts: { pending: 0, invalid: 2, added: [] } })} notify={() => {}} />);
+    expect(screen.getByTestId("drafts").textContent).toContain("2 drafts have problems");
+    expect(buttons().some((b) => b?.startsWith("Add "))).toBe(false);
   });
 
   it("offers a pull request only where the repo allows it, and links it once opened", () => {

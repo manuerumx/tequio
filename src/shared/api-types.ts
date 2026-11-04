@@ -47,6 +47,10 @@ export interface CardView {
   pr: { url: string } | null;
   /** Code cards at Review or Done in a repo with `pr` in repos.allow, with no pull request yet. */
   canOpenPr: boolean;
+  /** Card drafts the card's agents wrote to work/cards/: not added yet, invalid, and the ids of those added. */
+  drafts: { pending: number; invalid: number; added: string[] } | null;
+  /** At Review or Done with valid drafts not added yet. */
+  canAddDrafts: boolean;
   /** The card's next stage needs the browser, which someone else has: who. */
   waitingForBrowser: string | null;
   /** Who runs the card's Research: "claude" or "opencode/<model>". */
@@ -100,6 +104,25 @@ export interface BoardResponse {
 export interface SkippedFile {
   name: string;
   reason: string;
+}
+
+/** What "Add draft cards to Backlog" would do. */
+export interface DraftsPreview {
+  cardId: string;
+  cards: {
+    file: string;
+    id: string;
+    /** The draft's own id, when Tequio renumbered it. */
+    from: string | null;
+    title: string;
+    type: CardView["type"];
+    repo: string | null;
+    research: string;
+    implement: string;
+  }[];
+  invalid: { file: string; reason: string }[];
+  added: { file: string; id: string }[];
+  renumbered: boolean;
 }
 
 /** One `tequio compare` run of a card. */

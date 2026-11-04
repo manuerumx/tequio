@@ -8,7 +8,7 @@ import { runCard } from "../src/runner.js";
 import { createApp } from "../src/server/app.js";
 import { BoardWatcher, JsonlTail } from "../src/server/events.js";
 import { loadOrCreateToken } from "../src/server/security.js";
-import type { BoardResponse, CardDetail, CardView, CompareRun } from "../src/shared/api-types.js";
+import type { BoardResponse, CardDetail, CardView, CompareRun, DraftsPreview } from "../src/shared/api-types.js";
 import type { Executor } from "../src/executors/types.js";
 import type { ExecutorName } from "../src/types.js";
 import { PRD_CARD, tempBoard, tempDir, writeCard } from "./helpers.js";
@@ -131,6 +131,35 @@ describe("cards API", () => {
       taskWritten: true,
       hint: "tequio run 0007 (or a running tequio dispatch)",
     });
+  });
+
+  it("previews and adds a card's drafts, and shows them on the card", async () => {
+    const t = setup();
+    writeCard(t.board, PRD_CARD.replace("gate_plan: true ", "gate_plan: false"));
+    await t.runFake();
+    const dir = join(t.board.runDir("0007"), "work", "cards");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "0008-next.card.md"), '---\nid: "0008"\ntitle: "Next step"\ntype: research\nstatus: backlog\n---\n## Goal\nGo on.\n');
+    writeFileSync(join(dir, "0009-bad.md"), "x");
+    const before = (await (await t.get("/api/board")).json()) as BoardResponse;
+    expect(before.cards[0]).toMatchObject({ status: "review", drafts: { pending: 1, invalid: 1, added: [] }, canAddDrafts: true });
+    const preview = (await (await t.get("/api/cards/7/drafts")).json()) as DraftsPreview;
+    expect(preview).toEqual({
+      cardId: "0007",
+      cards: [{ file: "0008-next.card.md", id: "0008", from: null, title: "Next step", type: "research", repo: null, research: "claude", implement: "claude" }],
+      invalid: [{ file: "0009-bad.md", reason: "Card files are named NNNN-title.card.md." }],
+      added: [],
+      renumbered: false,
+    });
+    const res = await t.send("POST", "/api/cards/7/drafts", {});
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ message: "Added 1 card to Backlog: 0008. 1 draft was left out.", card: { drafts: { pending: 0, added: ["0008"] }, canAddDrafts: false } });
+    expect(t.onChange).toHaveBeenCalled();
+    expect(readCard(t.board.findCardPath("8")).fm.status).toBe("backlog");
+    const again = await t.send("POST", "/api/cards/7/drafts", {});
+    expect(again.status).toBe(400);
+    expect(((await again.json()) as { error: string }).error).toMatch(/no card drafts to add/);
+    expect((await t.send("POST", "/api/cards/8/drafts", {})).status).toBe(400); // Backlog
   });
 
   it("creates a research card with a body, in Backlog or Ready", async () => {

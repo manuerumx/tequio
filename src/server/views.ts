@@ -11,6 +11,7 @@ import { taskWritten } from "../shared/templates.js";
 import { STAGE_DEFINITIONS } from "../stages/definitions.js";
 import { leftForPerson, loadState } from "../state.js";
 import { prAvailability } from "../pr.js";
+import { draftsSummary } from "../drafts.js";
 import { STAGES } from "../types.js";
 
 const OUTPUT_ORDER = STAGES.map((s) => STAGE_DEFINITIONS[s].outputFile);
@@ -68,12 +69,18 @@ export function cardView(board: Board, config: Config, card: Card, state = state
     leftForYou: leftForPerson(state),
     pr: state?.pr ? { url: state.pr.url } : null,
     canOpenPr: prAvailability({ board, config }, card, state).ok,
+    ...draftsView(board, config, card, state),
     canAllowOnce: fm.waiting_for === "answer" && state?.pending?.kind === "answer" && state.pending.reason === "blocked" && !!state.pending.allowable,
     researchExecutor: executorOf(config, card, "research"),
     implementExecutor: executorOf(config, card, "implement"),
     waitingForBrowser: (fm.status === "ready" || (fm.status === "in_progress" && !running)) && nextStageNeedsBrowser(board, fm) ? browserHolder(board) : null,
     updatedAt: statSync(card.path).mtime.toISOString(),
   };
+}
+
+function draftsView(board: Board, config: Config, card: Card, state: ReturnType<typeof stateOf>): Pick<CardView, "drafts" | "canAddDrafts"> {
+  const summary = draftsSummary({ board, config }, card, state);
+  return { drafts: summary && { pending: summary.pending, invalid: summary.invalid, added: summary.added }, canAddDrafts: summary?.canAdd ?? false };
 }
 
 export function listRunFiles(runDir: string): RunFile[] {

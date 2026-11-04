@@ -109,6 +109,8 @@ export interface PromptInputs {
   notes: Note[];
   attempt: number;
   code?: CodeContext;
+  /** Research cards: how to write Tequio card drafts, or (Verify) Tequio's check of them. */
+  cardDrafts?: string;
 }
 
 export function userPromptFor(stage: Stage, input: PromptInputs): string {
@@ -137,6 +139,7 @@ export function userPromptFor(stage: Stage, input: PromptInputs): string {
     sections.push(`## ${outputFileFor(prior.stage)} (from the ${prior.stage} stage)\n\n${prior.content.trim()}`);
   }
   for (const note of input.notes) sections.push(`## ${note.heading}\n\n${note.text.trim()}`);
+  if (input.cardDrafts) sections.push(input.cardDrafts.trim());
   const retry = input.attempt > 1 ? ` This is attempt ${input.attempt}.` : "";
   sections.push(`## Your task\n\nRun the ${stage} stage for this card now.${retry}`);
   return sections.join("\n\n---\n\n");

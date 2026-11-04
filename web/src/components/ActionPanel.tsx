@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { ActionName, CardView, PrPreview, RunFile } from "../../../src/shared/api-types";
+import type { ActionName, CardView, DraftsPreview, PrPreview, RunFile } from "../../../src/shared/api-types";
 import { api } from "../api";
 import { ConfirmButton, Markdown, Notice, TextAction, useFile } from "./bits";
 import { BudgetEditor } from "./Settings";
@@ -88,6 +88,93 @@ function PrAction({ card, notify, label }: { card: CardView; notify: Notify; lab
           }
         >
           {busy ? "Pushing…" : "Push and open draft PR"}
+        </button>
+        <button type="button" className="btn" disabled={busy} onClick={() => setPreview(null)}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** Card drafts the agents wrote: how many are waiting, which were added, and the add button. */
+function Drafts({ card, notify }: { card: CardView; notify: Notify }) {
+  const [preview, setPreview] = useState<DraftsPreview | null>(null);
+  const [busy, setBusy] = useState(false);
+  const d = card.drafts;
+  if (!d) return null;
+  const step = async (fn: () => Promise<void>) => {
+    setBusy(true);
+    try {
+      await fn();
+    } catch (err) {
+      notify((err as Error).message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+  if (!preview) {
+    return (
+      <div className="drafts" data-testid="drafts">
+        {d.added.length > 0 && <Notice tone="ok">Added to Backlog: {d.added.join(", ")}.</Notice>}
+        {d.pending + d.invalid > 0 && (
+          <div className="panel__row">
+            {card.canAddDrafts && (
+              <button type="button" className="btn" disabled={busy} onClick={() => void step(async () => setPreview(await api.draftsPreview(card.id)))}>
+                {busy ? "Checking…" : `Add ${plural(d.pending, "draft card", "draft cards")} to Backlog…`}
+              </button>
+            )}
+            {d.invalid > 0 && <span className="muted small">{plural(d.invalid, "draft has", "drafts have")} problems and can't be added.</span>}
+          </div>
+        )}
+      </div>
+    );
+  }
+  return (
+    <div className="drafts-preview" data-testid="drafts-preview">
+      <Notice tone="attention">
+        Tequio will add {plural(preview.cards.length, "card", "cards")} to the Backlog.
+        {preview.renumbered ? " Some of the drafts' ids were taken, so they get the next free ids; references between them are updated." : ""}
+      </Notice>
+      <ul className="drafts-preview__list">
+        {preview.cards.map((c) => (
+          <li key={c.file}>
+            <strong>{c.id}</strong>
+            {c.from ? <span className="muted"> (was {c.from})</span> : null} {c.title}{" "}
+            <span className="muted small">
+              {c.type}
+              {c.repo ? ` · ${c.repo}` : ""}
+              {c.research !== "claude" || c.implement !== "claude" ? ` · Research ${c.research}, Implement ${c.implement}` : ""}
+            </span>
+          </li>
+        ))}
+      </ul>
+      {preview.invalid.length > 0 && (
+        <Notice tone="error">
+          Left out:
+          <ul className="drafts-preview__list">
+            {preview.invalid.map((i) => (
+              <li key={i.file}>
+                <code>{i.file}</code>: {i.reason}
+              </li>
+            ))}
+          </ul>
+        </Notice>
+      )}
+      <div className="panel__row">
+        <button
+          type="button"
+          className="btn btn--primary"
+          disabled={busy}
+          onClick={() =>
+            void step(async () => {
+              notify((await api.addDrafts(card.id)).message, "ok");
+              setPreview(null);
+            })
+          }
+        >
+          {busy ? "Adding…" : `Add ${plural(preview.cards.length, "card", "cards")}`}
         </button>
         <button type="button" className="btn" disabled={busy} onClick={() => setPreview(null)}>
           Cancel
@@ -230,6 +317,7 @@ export function ActionPanel({ card, notify, files, refreshKey = 0 }: { card: Car
         </Notice>
         <LeftForYou card={card} />
         {result}
+        <Drafts card={card} notify={notify} />
         <div className="panel__row">
           <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void act("approve")}>
             Approve → Done
@@ -313,6 +401,7 @@ export function ActionPanel({ card, notify, files, refreshKey = 0 }: { card: Car
           </>
         )}
       </Notice>
+      <Drafts card={card} notify={notify} />
       {card.canOpenPr && (
         <div className="panel__row">
           <PrAction card={card} notify={notify} label="Open draft PR…" />

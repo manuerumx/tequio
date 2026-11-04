@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -73,6 +73,31 @@ describe("tequio CLI (fake executor)", () => {
     expect(tequio(board, "show", "1").out).toContain("branch:  tequio/0001-fix-it (from ");
     expect(tequio(board, "approve", "1").out).toContain("Card 0001 is done. Branch tequio/0001-fix-it is ready to merge.");
     expect(git("branch", "--list", "tequio/*").trim()).toBe("tequio/0001-fix-it");
+  });
+
+  it("adds a research card's drafts to the Backlog after asking", () => {
+    const board = join(tempDir(), ".board");
+    expect(tequio(board, "init", "--vault", "").code).toBe(0);
+    expect(tequio(board, "new", "Triage", "issues", "--ready").code).toBe(0);
+    const card = join(board, "cards", readdirSync(join(board, "cards"))[0]!);
+    writeFileSync(card, readFileSync(card, "utf8").replace("gate_plan: null", "gate_plan: false"));
+    expect(tequio(board, "run", "1", "--executor", "fake").out).toContain("Card 0001: review");
+    const dir = join(board, "runs", "0001", "work", "cards");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "0002-fix.card.md"), '---\nid: "0002"\ntitle: "Fix the parser"\ntype: research\nstatus: backlog\n---\n## Goal\nFix it.\n');
+    writeFileSync(join(dir, "0003-bad.md"), "x");
+    expect(tequio(board, "show", "1").out).toContain("drafts:  1 to add (tequio add-drafts 0001); 1 invalid");
+
+    const asked = tequio(board, "add-drafts", "1");
+    expect(asked.code).toBe(1);
+    expect(asked.out).toContain("Card 0001: add 1 card draft to the Backlog:\n  0002 Fix the parser [research]");
+    expect(asked.out).toContain("Left out:\n  0003-bad.md: Card files are named NNNN-title.card.md.");
+    expect(asked.err).toContain("pass --yes");
+    expect(existsSync(join(board, "cards", "0002-fix-the-parser.card.md"))).toBe(false);
+
+    expect(tequio(board, "add-drafts", "1", "--yes").out).toContain("Added 1 card to Backlog: 0002. 1 draft was left out.");
+    expect(readCard(join(board, "cards", "0002-fix-the-parser.card.md")).fm.status).toBe("backlog");
+    expect(tequio(board, "show", "1").out).toContain("drafts:  1 invalid; added as 0002");
   });
 
   it("prints usage errors without a stack trace", () => {

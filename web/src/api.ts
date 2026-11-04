@@ -6,6 +6,7 @@ import type {
   CardDetail,
   CardView,
   CompareRun,
+  DraftsPreview,
   LogLine,
   PrPreview,
   SettingsResponse,
@@ -57,6 +58,8 @@ export const api = {
     request<{ message: string; settings: SettingsResponse }>("PUT", `/api/settings/${section}`, { version, values }),
   prPreview: (id: string) => request<PrPreview>("GET", `/api/cards/${enc(id)}/pr`),
   openPr: (id: string) => request<ActionResponse>("POST", `/api/cards/${enc(id)}/pr`),
+  draftsPreview: (id: string) => request<DraftsPreview>("GET", `/api/cards/${enc(id)}/drafts`),
+  addDrafts: (id: string) => request<ActionResponse>("POST", `/api/cards/${enc(id)}/drafts`),
   settings: (id: string, input: { gatePlan?: boolean | null; budget?: { maxTurns?: number; maxUsd?: number }; repo?: string; researchExecutor?: string; implementExecutor?: string }) =>
     request<ActionResponse>("PATCH", `/api/cards/${enc(id)}/settings`, input),
 };

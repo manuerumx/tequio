@@ -13,6 +13,7 @@ import { appendProgress, ensureProgress, readProgress, type ProgressEntry } from
 import { STAGE_DEFINITIONS } from "./stages/definitions.js";
 import { toJsonSchema, type StageEnvelope, type VerifyEnvelope } from "./stages/envelope.js";
 import { NOTE_HEADINGS, resumeMessages, systemPromptFor, userPromptFor } from "./stages/prompts.js";
+import { cardFormatSection, draftsCheckSection } from "./drafts.js";
 import { judgeVerify, leftForPersonText } from "./stages/verify.js";
 import { freshState, loadState, saveState, type CodeWorkspace, type RunState, type Step } from "./state.js";
 import { TequioError, type ExecutorName, type Stage, type Status, type WaitingReason } from "./types.js";
@@ -333,6 +334,9 @@ export async function runCard(deps: RunnerDeps, id: string, opts: { signal?: Abo
           priorOutputs,
           notes: step.notes,
           attempt,
+          ...(card.fm.type === "research"
+            ? { cardDrafts: stage === "verify" ? draftsCheckSection(board, config, runDir) : cardFormatSection(board, config) }
+            : {}),
           ...(code ? {
             code: {
               repo: code.ws.repo,

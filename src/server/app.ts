@@ -25,13 +25,14 @@ import {
 import type { Board } from "../board.js";
 import { listCompares, planCompare, readCompareFile, runCompare } from "../compare.js";
 import { openPr, planPr } from "../pr.js";
+import { addDrafts, planDrafts } from "../drafts.js";
 import { readSettings, updateSettings } from "../settings.js";
 import type { Executor } from "../executors/types.js";
 import type { ExecutorName } from "../types.js";
 import { allowedRepos, boardBaseDir, usesRepo } from "../code.js";
 import { readCard, writeCardBody } from "../card.js";
 import type { Config } from "../config.js";
-import type { ActionName, BoardEvent, BoardResponse, CardView, PrPreview, SkippedFile, Stage } from "../shared/api-types.js";
+import type { ActionName, BoardEvent, BoardResponse, CardView, DraftsPreview, PrPreview, SkippedFile, Stage } from "../shared/api-types.js";
 import { describeLogRecord } from "../shared/describe.js";
 import { TequioError } from "../types.js";
 import { JsonlTail, type BoardWatcher } from "./events.js";
@@ -224,6 +225,19 @@ export function createApp(opts: AppOptions): Hono {
   app.post("/api/cards/:id/pr", async (c) => {
     const id = c.req.param("id");
     const message = await openPr({ ...ctx(), gh: opts.gh }, id);
+    changed();
+    return c.json({ message, card: view(id) });
+  });
+
+  app.get("/api/cards/:id/drafts", (c) => {
+    const { add, ...rest } = planDrafts(ctx(), c.req.param("id"));
+    const preview: DraftsPreview = { ...rest, cards: add.map(({ text: _text, ...card }) => card) };
+    return c.json(preview);
+  });
+
+  app.post("/api/cards/:id/drafts", (c) => {
+    const id = c.req.param("id");
+    const message = addDrafts(ctx(), id);
     changed();
     return c.json({ message, card: view(id) });
   });

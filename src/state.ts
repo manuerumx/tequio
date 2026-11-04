@@ -95,6 +95,8 @@ const RunStateSchema = z.object({
   code: CodeWorkspaceSchema.optional(),
   /** The draft pull request Tequio opened for the card's branch, when you asked for one. */
   pr: z.object({ url: z.string(), remote: z.string(), branch: z.string(), base: z.string().nullable(), at: z.string() }).optional(),
+  /** Card drafts from work/cards/ the person added to the Backlog: each draft file and the id it got. */
+  drafts: z.object({ added: z.array(z.object({ file: z.string(), id: z.string() })) }).optional(),
 });
 export type RunState = z.infer<typeof RunStateSchema>;
 

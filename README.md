@@ -175,6 +175,16 @@ stages: { research: { executor: opencode, model: opencode/glm-5.3-flash-free }, 
 
 It writes `runs/<id>/compare/<time>/` with both outputs and `compare.md`. That file covers outcome, time, turns, tokens, cost, length, and sources cited, including which sources only one side found. Claude's half is real spend, usually a few cents, and counts toward the card's budget.
 
+## Cards that create cards
+
+A research card can plan work for the board, such as a triage of a repo's open issues that turns each issue into a card. Its agents can't see the board or write to it, so Tequio tells them the card format and adds the cards for you:
+
+- **The format.** Every stage of a research card gets a "Creating Tequio cards" section in its prompt. It covers the file name (`NNNN-title.card.md`), the board's next free id, the frontmatter, the card types, the repos on `repos.allow`, and the OpenCode models a card's Research and Implement may use (`stages:`). The section applies only when the card asks for cards.
+- **Drafts.** Implement writes each card to `work/cards/` in the card's run folder. Verify gets Tequio's own check of every draft, so "add the cards to the backlog" passes when the drafts are valid. Valid means a known card type, a repo from `repos.allow` for code and mixed cards, and executors from `opencode.models` only where OpenCode can run that stage.
+- **Adding them.** At Review or Done, "Add N draft cards to Backlog…" in the drawer, or `tequio add-drafts <id>`, shows what will be added and asks first (`--yes` skips the question). The cards land in Backlog with Tequio's fields reset: no stage, no spend. Their executors, budget and plan gate are kept. Invalid drafts are listed with the reason and left out. Fix one in `work/cards/` and add it later.
+- **Ids.** If any draft id is taken by then, every draft gets the next free ids in order, and 4-digit references between them ("Depends on 0029") are updated. Issue numbers like `#1234` are left alone.
+- **Records.** The drafts stay in `work/cards/` as part of the run's record. `state.json` remembers which were added, so none is added twice. Adding drafts doesn't approve the card.
+
 ## Running cards side by side
 
 `concurrency` in config.yaml (or Settings on the board) sets how many cards run at once. A change applies to the next card the dispatcher starts, with no restart. Rules for sharing:
@@ -242,6 +252,7 @@ tequio retry <id>                  failed → rerun the stage it stopped at (als
 tequio use-claude <id>             OpenCode couldn't finish a stage → run it on Claude instead
 tequio compare <id> [--model M]    Research of a research card on Claude and on OpenCode, side by side
 tequio cancel <id>                 stop an in-progress card, or one waiting for an answer → failed
+tequio add-drafts <id> [--yes]     review or done: add the card drafts a research card wrote to the Backlog
 tequio reset <id>                  archive runs/<id> and put the card back in ready
 ```
 
